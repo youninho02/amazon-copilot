@@ -3,6 +3,7 @@
 from collections import defaultdict
 
 from copilot.assumptions import BD_SOURCE
+from copilot.display import euro_price, profile_value, prose, range_text, whole
 from copilot.extract import OpportunityEvidence, ReportedFact
 from copilot.win_model import LABELS, M
 
@@ -34,7 +35,7 @@ SCORE = _citation("CODEX_PROMPTS.md", "Step 9 · Opportunity score",
 
 def build_sources(*, chunks=(), original=None, profile=None, checks=None, reconciliation=None,
                   scope=None, pricing=None, win=None, score=None, risk=None, strategy=None, evidence=None,
-                  audit_flags=(), format_value=str, external=()):
+                  audit_flags=(), external=()):
     sections = defaultdict(set)
     dates = {(chunk["doc"], chunk["section"]): chunk["date_if_any"] for chunk in chunks}
     claims, assumptions = [], []
@@ -54,10 +55,10 @@ def build_sources(*, chunks=(), original=None, profile=None, checks=None, reconc
         for ref in refs:
             row = location(ref)
             if row["Document"] and row["Quote or source excerpt"]:
-                claims.append({"Output": output, "Claim": name, **row})
+                claims.append({"Output": output, "Claim": prose(name), **row})
 
     def assume(output, text, question=None, source=None):
-        assumptions.append({"Output": output, "Assumption": text, "Follow-up": question or "", **location(source)})
+        assumptions.append({"Output": output, "Assumption": prose(text), "Follow-up": prose(question or ""), **location(source)})
 
     for current in (original, profile):
         if current is None:
@@ -68,17 +69,17 @@ def build_sources(*, chunks=(), original=None, profile=None, checks=None, reconc
             for fact in observations:
                 name = field.replace("_", " ").capitalize()
                 if fact.status == "assumption":
-                    assume("Profile & Contradictions", f"{name} · {format_value(fact.value)}",
+                    assume("Profile & Contradictions", f"{name} · {profile_value(fact.value, field)}",
                            fact.follow_up_question, fact.model_dump())
                 elif fact.value is not None:
-                    claim("Profile & Contradictions", f"{name} · {format_value(fact.value)}", [fact.model_dump()])
+                    claim("Profile & Contradictions", f"{name} · {profile_value(fact.value, field)}", [fact.model_dump()])
 
     for flag in audit_flags:
         claim("Profile & Contradictions", f"{flag.trap.id} · {flag.trap.title}",
               [_citation(flag.source_doc, flag.source_section, flag.quote)])
     if checks is not None:
         for item in checks.table_issues:
-            claim("Profile & Contradictions", f"Table total · {format_value(item.value)}", [item.model_dump()])
+            claim("Profile & Contradictions", f"Table total · {profile_value(item.value)}", [item.model_dump()])
         for item in checks.date_findings:
             claim("Profile & Contradictions", f"{item.event} · {item.date} · {item.status}", [item.source.model_dump()])
         for item in checks.figure_issues:
@@ -102,7 +103,7 @@ def build_sources(*, chunks=(), original=None, profile=None, checks=None, reconc
         for stage in scope["stages"]:
             if stage["remaining"] is not None:
                 points = stage["remaining"]
-                claim("Feasibility", f"{stage['stage']} · {points['low']:,}–{points['high']:,} parcels/day", [*scope_refs, *SERVICE])
+                claim("Feasibility", f"{stage['stage']} · {range_text(points, whole, suffix=' parcels/day')}", [*scope_refs, *SERVICE])
         if scope["offer"]["lot"]:
             claim("Feasibility", scope["offer"]["lot"], [*scope["offer"]["sources"], *scope_refs])
         for text in scope["assumptions"]:
@@ -132,11 +133,11 @@ def build_sources(*, chunks=(), original=None, profile=None, checks=None, reconc
             price_refs = [*price_refs, rate_band_source]
         claim("Pricing", "Draft rate card eligibility and bands", [*price_refs, *SERVICE])
         for name, scenario in pricing["scenarios"].items():
-            claim("Pricing", f"{name.capitalize()} scenario · €{scenario['price_eur']:.3f} per parcel and derived deal economics", price_refs)
+            claim("Pricing", f"{name.capitalize()} scenario · {euro_price(scenario['price_eur'])} per parcel and derived deal economics", price_refs)
         base_pricing = pricing.get("base_case", {})
         if base_pricing.get("indicative"):
             for name, scenario in base_pricing["scenarios"].items():
-                claim("Pricing", f"{name.capitalize()} indicative base case · €{scenario['price_eur']:.3f} per parcel", price_refs)
+                claim("Pricing", f"{name.capitalize()} indicative base case · {euro_price(scenario['price_eur'])} per parcel", price_refs)
             for text, question in base_pricing["assumption_questions"].items():
                 assume("Pricing", text, question)
         if pricing["margin_at_risk"]:

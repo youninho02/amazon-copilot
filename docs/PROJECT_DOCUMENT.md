@@ -10,7 +10,7 @@ An enterprise tender can describe a single headline parcel volume while mixing s
 
 ### Problem and users
 
-The primary user is an Amazon Shipping Enterprise Business Developer preparing a bid or a qualification decision. Pricing and Finance review the economics, Operations reviews the service and capacity assumptions, and commercial leadership reviews the proposed scope and decision. The challenge describes business developers spending 30% to 40% of their time reconciling fragmented opportunity information. The prototype targets that work before bid approval. [Challenge summary, slide 3](../DECK_SUMMARY.md)
+The primary user is an Amazon Shipping Enterprise Business Developer preparing a bid or a qualification decision. Pricing and Finance review the economics, Operations reviews the service and capacity assumptions, and commercial leadership reviews the proposed scope and decision. The challenge describes business developers spending 30.0% to 40.0% of their time reconciling fragmented opportunity information. The prototype targets that work before bid approval. [Challenge summary, slide 3](../DECK_SUMMARY.md)
 
 ### Value proposition
 
@@ -20,7 +20,7 @@ Create a traceable decision pack from tender documents, CRM notes, emails and sp
 
 | Opportunity | Decision supported |
 |---|---|
-| Tecnomania | Pursue a conditional partial bid for the Spanish Peninsula and Balearics. The app estimates 5,111 to 5,685 serviceable parcels per day and flags the tender timetable for confirmation. |
+| Tecnomania | Pursue a conditional partial bid for the Spanish Peninsula and Balearics. The app estimates 5,111 to 5,685 serviceable parcels/day and flags the tender timetable for confirmation. |
 | Pink Papaya | Continue qualifying a Spain-first offer with a separate carrier for international lanes. Measured postcode and parcel data are needed before the app can issue a rate. |
 
 The report covers the two source-cited demo snapshots shipped with the app. It presents modeled values and recommendations for the exercise.
@@ -43,13 +43,13 @@ Python 3.11 and Streamlit run the application. The OpenAI client returns structu
 
 ### How the decision is calculated
 
-- **Feasibility and pricing.** Python applies only the service rules in CONTEXT.md. It models overlap as a range when the joint parcel mix is missing. The pricing engine converts all cost components from USD using the undated workbook rate of 1.16 USD per EUR, flagged as an assumption, and displays sensitivities at 1.10 and 1.20. It targets 13%, 17% and 21% contribution margin for the aggressive, balanced and conservative scenarios.
-- **Opportunity score.** The 0–100 score weights serviceable revenue at 30%, win probability at 25%, margin headroom at 25% and service fit at 20%. Risk separately scores operational, commercial and financial factors. The deal is an automatic no-go if actual contribution margin falls below 9%.
+- **Feasibility and pricing.** Python applies only the service rules in CONTEXT.md. It models overlap as a range when the joint parcel mix is missing. The pricing engine converts all cost components from USD using the undated workbook rate of 1.16 USD per EUR, flagged as an assumption, and displays sensitivities at 1.10 and 1.20. It targets 13.0%, 17.0% and 21.0% contribution margin for the aggressive, balanced and conservative scenarios.
+- **Opportunity score.** The 0–100 score weights serviceable revenue at 30.0%, win probability at 25.0%, margin headroom at 25.0% and service fit at 20.0%. Risk separately scores operational, commercial and financial factors. The deal is an automatic no-go if actual contribution margin falls below 9.0%.
 - **Pipeline and review.** The pipeline ranks opportunities by serviceable annual revenue × win probability × actual balanced margin. The BD can edit assumptions, see the calculations refresh and review the change log. Incomplete opportunities remain visible with pending metrics.
 
 ## Historical EDA and model
 
-The historical workbook contains **360 fictional opportunities** worked in 2024–2026. **191 were won (53.1%)**. Exploration used outcome distributions, association tests and scatter plots. Geographic fit had one of the clearest associations with outcome. Below 60% geographic fit, 2 of 23 deals were won (8.7%). Above 95% fit, 95 of 149 were won (63.8%). The standalone comparison of price premium showed little evidence of a difference between wins and losses (Welch p = 0.510, Mann–Whitney p = 0.659). [Executed EDA and findings](../analysis/EDA_FINDINGS.md)
+The historical workbook contains **360 fictional opportunities** worked in 2024–2026. **191 were won (53.1%)**. Exploration used outcome distributions, association tests and scatter plots. Geographic fit had one of the clearest associations with outcome. Below 60.0% geographic fit, 2 of 23 deals were won (8.7%). Above 95.0% fit, 95 of 149 were won (63.8%). The standalone comparison of price premium showed little evidence of a difference between wins and losses (Welch p = 0.510, Mann–Whitney p = 0.659). [Executed EDA and findings](../analysis/EDA_FINDINGS.md)
 
 ![Geographic fit and quoted price premium, coloured by opportunity outcome](../analysis/figures/geo_fit_vs_price_premium.png)
 
@@ -67,18 +67,18 @@ The logistic regression uses eight bid-time inputs covering geographic fit, serv
 
 | Validation | Result |
 |---|---|
-| Five-fold stratified mean ROC AUC | **0.683** |
-| Five-fold mean accuracy at a 50% threshold | **64.4%** |
-| Largest calibration band | 159 deals at 40%–60% predicted probability. Mean predicted win rate 51.1%, observed 56.0%. |
+| Five-fold stratified mean ROC AUC | **68.3%** |
+| Five-fold mean accuracy at a 50.0% threshold | **64.4%** |
+| Largest calibration band | 159 deals at 40.0%–60.0% predicted probability. Mean predicted win rate 51.1%, observed 56.0%. |
 
-The saved starter model records an original AUC of about 0.69. The app refits the same feature specification in held-out folds. This evaluates discrimination on historical data, with limited support for precise probabilities or date-based validation. [Model data](../data/win_model.json) · [Backtest implementation](../copilot/win_model.py)
+The saved starter model records an original AUC of about 69.0%. The app refits the same feature specification in held-out folds. This evaluates discrimination on historical data, with limited support for precise probabilities or date-based validation. [Model data](../data/win_model.json) · [Backtest implementation](../copilot/win_model.py)
 
 ### Selected traps and mitigations
 
 | Trap | What the Copilot does |
 |---|---|
-| Tecnomania's weight bands total 110% (T2–T4) | Flags the input, provisionally rescales the shares, excludes excess weight and size, and asks for the corrected joint mix. |
-| Conflicting annual forecasts and peak figures (T9–T10) | Keeps both forecast references. The reported Black Friday share is 6%. The Q1–Q3 calculation implies 8.21% if the multiplier holds for seven days. It asks for the daily peak curve. |
+| Tecnomania's weight bands total 110.0% (T2–T4) | Flags the input, provisionally rescales the shares, excludes excess weight and size, and asks for the corrected joint mix. |
+| Conflicting annual forecasts and peak figures (T9–T10) | Keeps both forecast references. The reported Black Friday share is 6.0%. The Q1–Q3 calculation implies 8.2% if the multiplier holds for seven days. It asks for the daily peak curve. |
 | Passed tender milestones (T16) | Rechecks dates against today and asks whether the tender can still be pursued. |
 | Pink Papaya's declared volume gives the wrong cost tier (P4) | Shows a counterfactual at the quoted weight band and prices any actual offer on serviceable daily volume. |
 | France expectations and weekend ambiguity (P3, T38) | Keeps both stakeholder positions, excludes France, and labels weekend need as likely pending confirmation. |
@@ -92,12 +92,12 @@ Results below come from the offline snapshots evaluated on 2 December 2026. Win 
 
 | Output | Tecnomania | Pink Papaya |
 |---|---|---|
-| Declared volume | 2.92 million per year, normalized to 8,000/day | About 3,800/day. Earlier estimate 3,500–4,000/day. |
-| Geography and scope | 84% covered geography. Portugal, Canary Islands, Ceuta and Melilla are excluded. Oversized parcels, palletised B2B, returns and locker fallback sit outside the proposed lot. | About 76% reported in Spain. France 18%, Italy 5%, Portugal 1%. The covered Spanish postcode split and parcel mix still need confirmation. |
-| Serviceable volume | 5,111–5,685/day, about 64%–71% of declared volume. | 0–2,888/day conditional range. The lower bound reflects missing eligibility inputs. |
-| Pricing and revenue | Tier 4000+. Aggressive €1.349, balanced €1.414, conservative €1.486. Balanced annual serviceable revenue €2.64m–€2.93m. | Tier and firm pricing pending. At about 2,830 eligible parcels/day, the illustrative tier is 2001–3000. Quoting on 3,800/day at the 0.75–1 kg band and a 21% target would leave about 8.3% actual margin. |
+| Declared volume | 2,920,000 parcels/year, normalized to 8,000 parcels/day | About 3,800 parcels/day. Earlier estimate 3,500–4,000 parcels/day. |
+| Geography and scope | 84.0% covered geography. Portugal, Canary Islands, Ceuta and Melilla are excluded. Oversized parcels, palletised B2B, returns and locker fallback sit outside the proposed lot. | About 76.0% reported in Spain. France 18.0%, Italy 5.0%, Portugal 1.0%. The covered Spanish postcode split and parcel mix still need confirmation. |
+| Serviceable volume | 5,111–5,685 parcels/day, about 64.0%–71.0% of declared volume. | 0–2,888 parcels/day conditional range. The lower bound reflects missing eligibility inputs. |
+| Pricing and revenue | Tier 4000+. Aggressive €1.35, balanced €1.41, conservative €1.49. Balanced annual serviceable revenue €2.64M–€2.93M. | Tier and firm pricing pending. At about 2,830 eligible parcels/day, the illustrative tier is 2001–3000. Quoting on 3,800 parcels/day at the 0.75–1 kg band and a 21.0% target would leave about 8.3% actual margin. |
 | Win estimate | 28.2%–69.7% as requested. 50.9%–85.8% if the buyer accepts the eligible-only lot. | 3.5%–75.6% |
-| Opportunity score and risk | 51.86–65.18/100. Risk 44.25–72.23/100, Medium–High. | Opportunity score pending. Risk 34.48–89.15/100, Medium–High. |
+| Opportunity score and risk | 52–65/100. Risk 44–72/100, Medium–High. | Opportunity score pending. Risk 34–89/100, Medium–High. |
 | Verdict and next action | **GO PARTIAL**, conditional on the tender still being open. The 11 September submission and 6 November award dates have passed. Confirm the timetable and validate peak acceptance. | **GO** to qualify a Spain-first offer. Confirm the postcode and carton mix and whether returns are required. Agree the international handoff before a proposal is sent. |
 
 **Evidence.** Tecnomania RFQ §§2.1, 5.1 and 5.3–5.5 cite “Approx. 2.92 million (FY2025 expected)” and “Total annual parcels (forecast)”. The demo uses the tender-specific annual forecast for sizing and retains the period conflict. Pink Papaya email of 11 June cites “about 3,800 parcels a day”. The 12 June email gives “Spain was about 76% of parcels”, and the 12–13 June thread records the split position on France. The Sources tab traces the quotes, workbook assumptions and comparable deal IDs.

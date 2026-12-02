@@ -95,7 +95,8 @@ def test_pipeline_keeps_multiple_uploads_and_restores_the_original_analysis(monk
     assert set(table["Opportunity"]) == {"first.txt", "second.txt"}
     assert table["Rank"].isna().all()
     assert set(table["Expected annual contribution"]) == {"Pending"}
-    assert all(float(value) >= 0 for value in table["Opportunity score"])
+    assert all(value.endswith("/100") and 0 <= int(value.removesuffix("/100")) <= 100
+               for value in table["Opportunity score"])
 
     app.file_uploader[0].set_value([files[0]]).run()
     assert not app.exception, list(app.exception)

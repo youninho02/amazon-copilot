@@ -1,7 +1,7 @@
 # PRD: Enterprise Opportunity Copilot
 
 ## User
-Amazon Shipping Enterprise Business Developer who spends 30 to 40% of their time reconciling information before a recommendation can reach leadership.
+Amazon Shipping Enterprise Business Developer who spends 30.0% to 40.0% of their time reconciling information before a recommendation can reach leadership.
 
 ## Job to be done
 Upload any opportunity (RFQ, CRM notes, emails, spreadsheets). In minutes, get a decision pack a BD can defend to leadership and a deck they can show the client.
@@ -10,7 +10,7 @@ Upload any opportunity (RFQ, CRM notes, emails, spreadsheets). In minutes, get a
 1. Executive summary
 2. Opportunity score (0 to 100, with the formula visible)
 3. Risk assessment (operational, commercial, financial)
-4. Three pricing scenarios: aggressive 13%, balanced 17%, conservative 21% margin, each with rationale, trade-off and negotiation use
+4. Three pricing scenarios: aggressive 13.0%, balanced 17.0%, conservative 21.0% margin, each with rationale, trade-off and negotiation use
 5. Commercial strategy
 6. Follow-up actions and open questions for the client
 7. Client-ready proposal deck (pptx download)

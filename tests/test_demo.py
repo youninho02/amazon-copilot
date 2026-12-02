@@ -20,9 +20,11 @@ def assert_required_outputs(app):
     strategy = tab("Strategy & Follow-ups")
     assert any(item.value == "**Executive summary**" for item in decision.markdown)
     decision_metrics = {metric.label: metric.value for metric in decision.metric}
-    assert float(decision_metrics["Opportunity score"]) >= 0
+    score, denominator = decision_metrics["Opportunity score"].split("/")
+    assert 0 <= int(score) <= 100 and denominator == "100"
     assert float(decision_metrics["Win probability"].removesuffix("%")) >= 0
-    assert float(decision_metrics["Risk score"]) >= 0
+    score, denominator = decision_metrics["Risk score"].split("/")
+    assert 0 <= int(score) <= 100 and denominator == "100"
     assert sum("Sensitivity" in item.value for item in decision.caption) >= 3
     assert {metric.label for metric in tab("Risk").metric} >= {"Operational", "Commercial", "Financial"}
     table = next(item.value for item in tab("Pricing").dataframe if {"Scenario", "Price per parcel"} <= set(item.value))
@@ -94,11 +96,14 @@ def test_demo_buttons_complete_without_raw_packs_or_gemini(monkeypatch):
     assert len(app.session_state.pipeline_entries) == 2
     decision = next(tab for tab in app.tabs if tab.label == "Decision")
     values = {item.label: item.value for item in decision.metric}
-    assert values["Win probability"] == "55.6%" and values["Opportunity score"] == "52.56"
+    assert values["Win probability"] == "55.6%" and values["Opportunity score"] == "53/100"
     assert not any("automatic no-go threshold" in item.value for item in decision.error)
     pricing = next(tab for tab in app.tabs if tab.label == "Pricing")
     assert any("INDICATIVE, based on assumptions" in item.value for item in pricing.warning)
     assert any("AUTO NO-GO · 8.4%" in item.value for item in pricing.error)
+    scenarios = next(item.value for item in pricing.dataframe if "Target margin" in item.value)
+    assert list(scenarios["Target margin"]) == ["13.0%", "17.0%", "21.0%"]
+    assert list(scenarios["Price per parcel"]) == ["€1.33", "€1.39", "€1.47"]
     assert any("Canary share is unknown" in item.value for item in pricing.text)
     assert not pricing.get("download_button")
 

@@ -9,13 +9,14 @@ from pathlib import Path
 
 import plotly.graph_objects as go
 import streamlit as st
-from pydantic import BaseModel, ValidationError
+from pydantic import ValidationError
 
 from copilot.assumptions import BD_SOURCE, FIELDS, MIX_FIELDS, apply_overrides, provisional_verdict
 from copilot.audit import accepted_traps, source_trap_flags
 from copilot.deck import ACADEMIC_FOOTER, client_deck, client_deck_pdf, proposal_slides
 from copilot.demo import DEMO_FILES, cached_strategy, load_demo_snapshot
-from copilot.extract import DailyVolume, OpportunityEvidence, OpportunityProfile, ReportedFact, extract_profile
+from copilot.display import euro_price, euro_total, percent, percent_points, profile_value, prose, range_text, score_text, volume, whole
+from copilot.extract import OpportunityEvidence, OpportunityProfile, ReportedFact, extract_profile
 from copilot.feasibility import _mix, _reported, assess_profile
 from copilot.historical import HIST, PERCENT_UNITS, load_history
 from copilot.ingest import FILE_TYPES, IngestError, ingest_file
@@ -146,28 +147,6 @@ def _read_selected_files(files: list[tuple[str, bytes]], demo_snapshot=None) -> 
         st.session_state.opportunity_reconciliation = demo_snapshot.reconciliation
 
 
-def _value_text(value) -> str:
-    if isinstance(value, DailyVolume):
-        amounts = []
-        if value.point is not None:
-            amounts.append(f"{value.point:,.2f}")
-        if value.low is not None and value.high is not None:
-            amounts.append(f"{value.low:,.2f}–{value.high:,.2f}")
-        elif value.low is not None:
-            amounts.append(f"at least {value.low:,.2f}")
-        elif value.high is not None:
-            amounts.append(f"up to {value.high:,.2f}")
-        return f"{' · '.join(amounts)} parcels/day · {value.conversion}"
-    if isinstance(value, BaseModel):
-        items = value.model_dump(mode="json", exclude_none=True)
-        return " · ".join(f"{key.replace('_', ' ')}: {item}" for key, item in items.items())
-    if isinstance(value, bool):
-        return "Yes" if value else "No"
-    if isinstance(value, (int, float)):
-        return _number(value)
-    return str(value) if value is not None else "—"
-
-
 def _show_profile(profile: OpportunityProfile) -> None:
     rows = []
     fields = (*OpportunityEvidence.model_fields, "daily_volume_total")
@@ -177,12 +156,9 @@ def _show_profile(profile: OpportunityProfile) -> None:
         if isinstance(field, ReportedFact):
             observations = [field, *field.alternatives]
         for observation in observations:
-            value = _value_text(observation.value)
-            if name in ("b2b_share", "returns_share") and observation.value is not None:
-                value += "%"
             rows.append({
                 "Field": name.replace("_", " ").capitalize(),
-                "Value": value,
+                "Value": profile_value(observation.value, name),
                 "Status": observation.status.upper(),
                 "Confidence": observation.confidence,
                 "Source document": observation.source_doc,
@@ -275,21 +251,21 @@ def _show_assumption_editor(profile, reconciliation):
                 if candidate != values:
                     changed_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
                     entry = {"When (UTC)": changed_at,
-                             "Field": _assumption_label(field), "Before": json.dumps(previous, ensure_ascii=False),
-                             "After": json.dumps(candidate.get(field, original), ensure_ascii=False),
+                             "Field": _assumption_label(field), "Before": profile_value(previous, field),
+                             "After": profile_value(candidate.get(field, original), field),
                              "Action": "Restored source" if reset else "changed by BD", "Reason": reason.strip()}
                     entries = [entry]
                     if replaced_volume:
                         other, discarded = replaced_volume
                         entries.append({"When (UTC)": changed_at, "Field": _assumption_label(other),
-                                        "Before": json.dumps(discarded, ensure_ascii=False),
-                                        "After": json.dumps(_original_input(profile, other, reconciliation), ensure_ascii=False),
+                                        "Before": profile_value(discarded, other),
+                                        "After": profile_value(_original_input(profile, other, reconciliation), other),
                                         "Action": "Restored source", "Reason": "Replaced by the new volume input"})
                     edits[file_key] = {"values": candidate, "log": [*log, *entries]}
                     st.rerun()
         if values:
             st.badge("changed by BD", color="orange")
-            st.dataframe([{"Assumption": _assumption_label(key), "Scenario value": json.dumps(value, ensure_ascii=False)}
+            st.dataframe([{"Assumption": _assumption_label(key), "Scenario value": profile_value(value, key)}
                           for key, value in values.items()], hide_index=True)
     if log:
         with st.expander("BD change log"):
@@ -303,7 +279,7 @@ def _show_source_checks(checks: OpportunityChecks) -> None:
         st.dataframe(
             [{
                 "Column": issue.value.column,
-                "Reported total": f"{issue.value.total_pct:g}%",
+                "Reported total": percent_points(issue.value.total_pct),
                 "Source document": issue.source_doc,
                 "Section": issue.source_section,
                 "Quote": issue.quote,
@@ -332,9 +308,9 @@ def _show_source_checks(checks: OpportunityChecks) -> None:
 
     for issue in checks.figure_issues:
         with st.expander(issue.topic):
-            st.write(f"Reported {issue.reported_value:g}%. Implied {issue.implied_value:.2f}%.")
-            st.text(issue.calculation)
-            st.text(f"ASSUMPTION · {issue.assumption}")
+            st.write(f"Reported {percent_points(issue.reported_value)}. Implied {percent_points(issue.implied_value)}.")
+            st.text(prose(issue.calculation))
+            st.text(f"ASSUMPTION · {prose(issue.assumption)}")
             for source in issue.sources:
                 st.text(f"{source.source_doc} · {source.source_section}")
                 st.text(source.quote)
@@ -347,10 +323,10 @@ def _show_audit_follow_ups(chunks) -> None:
             st.dataframe([
                 {
                     "ID": item.trap.id,
-                    "Flag": item.trap.title,
+                    "Flag": prose(item.trap.title),
                     "Matched source": f"{item.source_doc} · {item.source_section}",
                     "Quote": item.quote,
-                    "Follow-up": item.trap.follow_up,
+                    "Follow-up": prose(item.trap.follow_up),
                 } for item in flags
             ], hide_index=True)
 
@@ -358,7 +334,7 @@ def _show_audit_follow_ups(chunks) -> None:
 def _show_audit_catalog() -> None:
     with st.expander("Accepted trap checks"):
         st.dataframe([
-            {"ID": trap.id, "Flag": trap.title, "Source": trap.source, "Follow-up": trap.follow_up}
+            {"ID": trap.id, "Flag": prose(trap.title), "Source": trap.source, "Follow-up": prose(trap.follow_up)}
             for trap in accepted_traps()
         ], hide_index=True)
 
@@ -422,8 +398,8 @@ def _show_source_register(register):
         st.markdown("**Win model and validation**")
         validation = _backtest_results(HIST.stat().st_mtime_ns)
         st.text(f"Logistic regression · {len(M['features'])} inputs · {validation['n']} historical deals")
-        st.text(f"Five-fold validation · ROC AUC {validation['auc']:.3f} · Accuracy {validation['accuracy']:.1%}")
-        st.caption(f"Saved model’s original cross-validation AUC · {M['cv_auc']:.2f}")
+        st.text(f"Five-fold validation · ROC AUC {percent(validation['auc'])} · Accuracy {percent(validation['accuracy'])}")
+        st.caption(f"Saved model’s original cross-validation AUC · {percent(M['cv_auc'])}")
         st.caption(f"Historical timing has {validation['date_granularity']} granularity. Exact bid dates are needed for point-in-time validation.")
     if output in {"All outputs", "Decision", "Win Probability"}:
         st.markdown("**Historical deal IDs used as comparables**")
@@ -446,7 +422,7 @@ def _show_fx_sensitivity() -> None:
     st.caption(FX_ASSUMPTION)
     left, right = st.columns(2)
     with left:
-        tier = st.selectbox("Serviceable parcels per day", TIERS, index=len(TIERS) - 1)
+        tier = st.selectbox("Serviceable parcels/day", TIERS, index=len(TIERS) - 1)
     with right:
         band = st.selectbox(
             "Workbook weight band", [band for band in BANDS if band <= MAX_KG],
@@ -454,32 +430,18 @@ def _show_fx_sensitivity() -> None:
         )
     prices = fx_sensitivity(tier, band)
     st.caption(
-        "Illustrative Peninsula price per parcel at 17% margin · "
-        + " · ".join(f"FX {fx:.2f} €{price:.3f}" for fx, price in prices.items())
+        f"Illustrative Peninsula price per parcel at {percent(SCENARIOS['balanced'])} margin · "
+        + " · ".join(f"FX {fx:.2f} {euro_price(price)}" for fx, price in prices.items())
     )
-
-
-def _number(value, decimals=None):
-    if decimals is not None:
-        return f"{value:,.{decimals}f}"
-    return f"{value:,}" if isinstance(value, int) else f"{value:,.2f}".rstrip("0").rstrip(".")
-
-
-def _range_text(values, prefix="", *, decimals=None):
-    if values is None:
-        return "Pending"
-    low, high = (prefix + _number(value, decimals) if isinstance(value, (int, float)) else str(value)
-                 for value in (values["low"], values["high"]))
-    return low if low == high else f"{low}–{high}"
 
 
 def _show_assumptions(assumptions, follow_ups, *, expanded=False) -> None:
     if assumptions or follow_ups:
         with st.expander("Assumptions and follow-up questions", expanded=expanded):
             for assumption in assumptions:
-                st.text(f"ASSUMPTION · {assumption}")
+                st.text(f"ASSUMPTION · {prose(assumption)}")
             for question in follow_ups:
-                st.text(question)
+                st.text(prose(question))
 
 
 def _show_feasibility(scope) -> None:
@@ -487,15 +449,14 @@ def _show_feasibility(scope) -> None:
         st.info("Extract an opportunity profile to see the serviceable parcel range.")
         return
     columns = st.columns(2)
-    columns[0].metric("Declared parcels/day", _range_text(scope["declared"]))
+    columns[0].metric("Declared parcels/day", range_text(scope["declared"], whole))
     base = scope["base_case"]
-    columns[1].metric("Serviceable parcels/day", _number(base["serviceable"]) if base["serviceable"] is not None else "Pending")
+    columns[1].metric("Serviceable parcels/day", whole(base["serviceable"]) if base["serviceable"] is not None else "Pending")
     if scope["serviceable"] is not None:
-        columns[1].caption(f"Sensitivity · {_range_text(scope['serviceable'])}")
+        columns[1].caption(f"Sensitivity · {range_text(scope['serviceable'], whole, suffix=' parcels/day')}")
     if scope["conversion"]:
-        st.text(scope["conversion"])
-    geo = {key: f"{value:.0%}" for key, value in scope["geo_fit"].items()}
-    st.caption(f"Base-case geographic fit · {base['geo_fit']:.1%} · Sensitivity {_range_text(geo)}")
+        st.text(prose(scope["conversion"]))
+    st.caption(f"Base-case geographic fit · {percent(base['geo_fit'])} · Sensitivity {range_text(scope['geo_fit'], percent)}")
     if scope["not_served_regions"]:
         st.text("Not served · " + ", ".join(scope["not_served_regions"]))
 
@@ -512,13 +473,14 @@ def _show_feasibility(scope) -> None:
             decreasing={"marker": {"color": "#C46810"}},
             increasing={"marker": {"color": "#007F79"}},
             totals={"marker": {"color": "#213B54"}},
+            hovertemplate="%{y} · %{x:,.0f} parcels/day<extra></extra>",
         ))
-        waterfall.update_layout(xaxis={"title": "Parcels per day", "tickformat": ",d", "automargin": True},
+        waterfall.update_layout(xaxis={"title": "Parcels/day", "tickformat": ",d", "automargin": True},
                                 yaxis={"autorange": "reversed", "automargin": True},
                                 height=370, margin={"t": 12, "b": 12, "l": 8, "r": 12})
         st.plotly_chart(waterfall, width="stretch", config={"displayModeBar": False})
     if scope["separate_returns"] is not None:
-        st.caption(f"Returns excluded from the offer · {_range_text(scope['separate_returns'])} parcels/day")
+        st.caption(f"Returns excluded from the offer · {range_text(scope['separate_returns'], whole, suffix=' parcels/day')}")
     _show_assumptions(base["assumption_questions"], list(dict.fromkeys([*base["assumption_questions"].values(), *scope["follow_ups"]])))
     if scope["sources"]:
         with st.expander("Feasibility and pricing inputs"):
@@ -534,7 +496,8 @@ def _rate_card_csv(client_rates, add_ons, offered_regions):
     rows += [{**row, "Region": region} for region in offered_regions for row in add_ons]
     for row in rows:
         writer.writerow({
-            key: "'" + value if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")) else value
+            key: euro_price(value)[1:].replace(",", "") if key == "EUR per parcel" and isinstance(value, (int, float)) else
+            "'" + value if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")) else value
             for key, value in row.items()
         })
     return output.getvalue().encode("utf-8-sig")
@@ -553,23 +516,23 @@ def _show_opportunity_pricing(report, scope) -> None:
     indicative = base.get("indicative")
     if indicative:
         st.warning("INDICATIVE, based on assumptions · Internal planning estimate. Confirm the parcel and postcode mix before issuing rates.")
-        st.caption(f"Base-case pricing tier · {base['tier']} · {base['serviceable']:,} serviceable parcels/day")
+        st.caption(f"Base-case pricing tier · {base['tier']} · {volume(base['serviceable'])}")
     elif report["tier"] is not None:
-        st.caption(f"Pricing tier · {report['tier']} · floor of {report['tier_basis_daily']:,} serviceable parcels/day")
+        st.caption(f"Pricing tier · {report['tier']} · serviceable floor of {volume(report['tier_basis_daily'])}")
     display = base if indicative else report
     if display["scenarios"]:
-        st.caption(f"Blended cost · €{display['cost']['cost_blended']:.3f} per parcel · Pricing Workbook")
+        st.caption(f"Blended cost · {euro_price(display['cost']['cost_blended'])} per parcel · Pricing Workbook")
         st.dataframe([
             {
                 "Scenario": name.capitalize(),
-                "Price per parcel": f"€{item['price_eur']:.3f}",
-                "Target margin": f"{item['target_margin']:.0%}",
+                "Price per parcel": euro_price(item["price_eur"]),
+                "Target margin": percent(item["target_margin"]),
                 "Guardrail": item["guardrail"],
-                "Annual revenue": f"€{base['scenarios'][name]['base_annual_revenue_eur']:,.0f}" if base else
-                _range_text(item["annual_revenue_eur"], "€"),
-                **({"Revenue sensitivity": _range_text(item["annual_revenue_eur"], "€")} if base else {}),
-                "Annual contribution": _range_text(item["annual_contribution_eur"], "€"),
-                "Total contract value (flat-rate estimate)": _range_text(item["contract_value_eur"], "€"),
+                "Annual revenue": euro_total(base['scenarios'][name]['base_annual_revenue_eur']) if base else
+                range_text(item["annual_revenue_eur"], euro_total),
+                **({"Revenue sensitivity": range_text(item["annual_revenue_eur"], euro_total)} if base else {}),
+                "Annual contribution": range_text(item["annual_contribution_eur"], euro_total),
+                "Total contract value (flat-rate estimate)": range_text(item["contract_value_eur"], euro_total),
                 "Negotiation use": item["rationale"],
             } for name, item in display["scenarios"].items()
         ], hide_index=True)
@@ -583,26 +546,27 @@ def _show_opportunity_pricing(report, scope) -> None:
                 "Scenario": name.capitalize(),
                 "Declared tier": item["declared_tier"],
                 "Serviceable tier": item["serviceable_tier"],
-                "Hypothetical quote": f"€{item['wrong_quote_eur']:.3f}",
-                "Real margin": f"{item['real_margin']:.1%}",
+                "Hypothetical quote": euro_price(item["wrong_quote_eur"]),
+                "Real margin": percent(item["real_margin"]),
                 "Guardrail": item["guardrail"],
             } for name, item in risk.items()
         ], hide_index=True)
     if not display["scenarios"]:
         st.warning("Blended scenarios and the margin-at-risk check need confirmed pricing inputs.")
         st.dataframe([{
-            "Scenario": name.capitalize(), "Target margin": f"{margin:.0%}",
+            "Scenario": name.capitalize(), "Target margin": percent(margin),
             "Price per parcel": "Pending", "Negotiation use": _RATIONALE[name],
         } for name, margin in SCENARIOS.items()], hide_index=True)
     if example := report.get("wrong_tier_example"):
         st.markdown("**Wrong-tier example · 0.75–1 kg workbook band**")
-        message = f"{example['status']} · {example['margin']:.1%} real margin"
+        message = f"{example['status']} · {percent(example['margin'])} real margin"
         if example["status"] == "AUTO NO-GO":
             st.error(message)
         else:
             st.info(message)
-        st.caption(f"A 21% target on {example['declared']:,}/day ({example['declared_tier']}) produces a €{example['quote']:.3f} quote. "
-                   f"Delivering {example['serviceable']:,}/day ({example['serviceable_tier']}) gives the margin above for this band.")
+        st.caption(f"A {percent(SCENARIOS['conservative'])} target on {volume(example['declared'])} ({example['declared_tier']}) "
+                   f"produces a {euro_price(example['quote'])} quote. Delivering {volume(example['serviceable'])} "
+                   f"({example['serviceable_tier']}) gives the margin above for this band.")
     if indicative:
         assumptions = base["assumption_questions"]
         _show_assumptions(assumptions, list(dict.fromkeys([*assumptions.values(), *report["follow_ups"]])), expanded=True)
@@ -653,31 +617,34 @@ def _show_historical_checks() -> None:
             "the non-oversize volume ceiling by more than two parcels."
         )
         with st.expander("Flagged historical rows"):
-            st.dataframe(history.oversize_flags, hide_index=True)
+            st.dataframe([{"Deal ID": row["id"], "Source row": row["source_row"],
+                           "Reported parcels/day": whole(row["reported"]), "Ceiling parcels/day": whole(row["ceiling"])}
+                          for row in history.oversize_flags], hide_index=True)
     with st.expander("Historical percentage units"):
-        st.dataframe([{"Column": name, "Unit": unit} for name, unit in PERCENT_UNITS.items()], hide_index=True)
+        st.dataframe([{"Column": name, "Workbook storage unit": unit, "Display": "Percentage, one decimal"}
+                      for name, unit in PERCENT_UNITS.items()], hide_index=True)
 
 
 def _probability_label(values):
-    return _range_text({key: f"{value:.1%}" for key, value in values.items()})
+    return range_text(values, percent)
 
 
 def _show_win_probability(result) -> None:
     if result is None:
         st.info("Extract an opportunity profile to see the win estimate and historical comparables.")
         return
-    st.metric("Modelled win probability", f"{result['base_probability']:.1%}", help="Base-case estimate")
+    st.metric("Modelled win probability", percent(result["base_probability"]), help="Base-case estimate")
     st.caption(f"Sensitivity · {_probability_label(result['probability'])}")
     if clean_lot := result.get("clean_lot"):
-        st.metric("Eligible lot what-if", f"{clean_lot['base_probability']:.1%}")
+        st.metric("Eligible lot what-if", percent(clean_lot["base_probability"]))
         st.caption(f"Sensitivity · {_probability_label(clean_lot['probability'])}")
         st.caption(f"ASSUMPTION · {clean_lot['assumption']}")
     if result["premium_is_assumption"] and result["premium"] is not None:
-        st.caption(f"ASSUMPTION · Premium changed by BD to {result['premium']:g}%. Confirm the incumbent comparison.")
+        st.caption(f"ASSUMPTION · Premium changed by BD to {percent_points(result['premium'])}. Confirm the incumbent comparison.")
     elif result["premium_is_assumption"]:
-        st.caption("ASSUMPTION · The incumbent premium is unknown. The estimate spans the 0%–20% sensitivity scenarios.")
+        st.caption("ASSUMPTION · The incumbent premium is unknown. The estimate spans the 0.0%–20.0% sensitivity scenarios.")
     else:
-        st.caption(f"Reported price premium · {result['premium']:g}%")
+        st.caption(f"Reported price premium · {percent_points(result['premium'])}")
     if result["unconfirmed_inputs"]:
         inputs = ", ".join(LABELS[key] for key in result["unconfirmed_inputs"])
         st.caption(f"Conditional range · Unconfirmed inputs vary across their model ranges: {inputs}.")
@@ -685,20 +652,20 @@ def _show_win_probability(result) -> None:
         assumptions = {row["feature"]: row for row in result["base_assumptions"]}
         st.dataframe([{
             "Input": LABELS[key],
-            "Base case": f"{value:.1%}" if key == "geo_fit" else f"{value:g}%" if key == "price_vs" else
+            "Base case": percent(value) if key == "geo_fit" else percent_points(value) if key == "price_vs" else
             ("Yes" if value else "No") if key in {"pudo_f", "b2b_f", "weekend_f", "pain_price"} else str(value),
             "Basis": f"ASSUMPTION · {assumptions[key]['reason']}" if key in assumptions else "Cited or BD-confirmed scenario input",
             "Follow-up": assumptions[key]["follow_up"] if key in assumptions else "",
         } for key, value in result["base_inputs"].items()], hide_index=True)
     if result["premium_warning"]:
-        st.warning("Price premium above 15%. Confirm the incumbent comparison and commercial rationale.")
+        st.warning("Price premium above 15.0%. Confirm the incumbent comparison and commercial rationale.")
     if result["price_pain_warning"]:
         st.warning("Price is the cited primary reason for switching and lowers the modelled win estimate. Confirm the like-for-like rate comparison.")
     st.markdown("**Price premium sensitivity**")
     st.dataframe([{
-        "Price premium": f"{row['premium']}%",
+        "Price premium": percent_points(row["premium"]),
         "Modelled win probability": _probability_label({"low": row["low"], "high": row["high"]}),
-        "Flag": "Price premium above 15%" if row["warning"] else "",
+        "Flag": "Price premium above 15.0%" if row["warning"] else "",
     } for row in result["sensitivity"]], hide_index=True)
     with st.expander("Model drivers"):
         st.caption("Ranked by the change in model log-odds across each input’s historical range.")
@@ -711,8 +678,8 @@ def _show_win_probability(result) -> None:
             st.caption("Matched on " + ", ".join(result["matching_dimensions"]).lower()
                        + ". Source: Historical Opportunities workbook, Historical Opportunities sheet.")
             st.dataframe([{
-                "Deal ID": row["id"], "Industry": row["industry"], "Geographic fit": f"{row['geo_fit']:.1%}",
-                "Primary pain": row["pain"], "Serviceable parcels/day": _number(row["vol_serv"], 0) if row["vol_serv"] is not None else "—",
+                "Deal ID": row["id"], "Industry": row["industry"], "Geographic fit": percent(row["geo_fit"]),
+                "Primary pain": row["pain"], "Serviceable parcels/day": whole(row["vol_serv"]) if row["vol_serv"] is not None else "—",
                 "Outcome": row["outcome"], "Lost reason": row["lost_reason"] or "—",
             } for row in result["comparables"]], hide_index=True)
         else:
@@ -720,7 +687,8 @@ def _show_win_probability(result) -> None:
     _show_assumptions([], result["follow_ups"])
     if result["sources"]:
         with st.expander("Win model inputs and citations"):
-            st.dataframe([{**row, "value": str(row["value"]), "feature": LABELS.get(row["feature"], "Historical industry")}
+            st.dataframe([{**row, "value": percent_points(row["value"]) if row["feature"] == "price_vs" else prose(str(row["value"])),
+                           "feature": LABELS.get(row["feature"], "Historical industry")}
                           for row in result["sources"]], hide_index=True)
 
 
@@ -730,11 +698,11 @@ def _revenue_reference(history_revision):
 
 
 def _show_opportunity_score(result, scope, pricing) -> None:
-    st.metric("Score out of 100", _number(result["base_score"], 2), help="Base-case opportunity score")
-    st.caption(f"Sensitivity · {_range_text(result['sensitivity'])}")
+    st.metric("Score out of 100", score_text(result["base_score"]), help="Base-case opportunity score")
+    st.caption(f"Sensitivity · {range_text(result['sensitivity'], whole, suffix='/100')}")
     if result["indicative"]:
         st.caption("INDICATIVE, based on assumptions · Uses the base-case economics in Pricing.")
-    st.caption(result["formula"])
+    st.caption(prose(result["formula"]))
     points = result["components"]
     missing = [row["name"] for row in result["components"] if row["points"] is None]
     if missing:
@@ -742,21 +710,22 @@ def _show_opportunity_score(result, scope, pricing) -> None:
     if points:
         names = [row["name"] for row in points]
         chart = go.Figure()
-        chart.add_bar(x=[row["base_points"] for row in points], y=names, orientation="h", name="Base case", marker_color="#213B54")
-        chart.update_layout(xaxis={"title": "Base-case score points", "range": [0, 30]},
+        chart.add_bar(x=[row["base_points"] for row in points], y=names, orientation="h", name="Base case", marker_color="#213B54",
+                      hovertemplate="%{y} · %{x:.0f} points<extra></extra>")
+        chart.update_layout(xaxis={"title": "Base-case score points", "range": [0, 30], "tickformat": ".0f"},
                             yaxis={"autorange": "reversed", "automargin": True}, height=300,
                             margin={"t": 12, "b": 55, "l": 8, "r": 12}, legend={"orientation": "h", "y": -0.25})
         st.plotly_chart(chart, width="stretch", config={"displayModeBar": False})
     st.dataframe([{
         "Component": row["name"], "Maximum points": row["weight"],
-        "Base points": round(row["base_points"], 2),
-        "Sensitivity": _range_text({key: f"{value:.2f}" for key, value in (row["points"] or {"low": 0, "high": row["weight"]}).items()}),
-        "Basis": row["basis"],
+        "Base points": whole(row["base_points"]),
+        "Sensitivity": range_text(row["points"] or {"low": 0, "high": row["weight"]}, whole),
+        "Basis": prose(row["basis"]),
     } for row in result["components"]], hide_index=True)
     if reference := result["reference"]:
         st.caption(
             f"Historical revenue reference · {reference['count']} deals, "
-            f"€{reference['low']:,.0f}–€{reference['high']:,.0f} per year. "
+            f"{range_text(reference, euro_total)} per year. "
             "Source: Historical Opportunities and Pricing Workbook."
         )
         st.caption("ASSUMPTION · The historical reference prices each deal at its observed average weight and the balanced Peninsula rate. Confirm the historical weight and lane mixes with Finance.")
@@ -771,7 +740,7 @@ def _show_citations(evidence_ids, evidence) -> None:
 
 
 def _show_evidence_text(claim, evidence, *, citations=True) -> None:
-    st.text(claim.text)
+    st.text(prose(claim.text))
     if citations:
         _show_citations(claim.evidence_ids, evidence)
     else:
@@ -813,7 +782,7 @@ def _decision_tab(strategy_input, draft, score, scope, pricing, win, risk, chang
             st.badge("changed by BD", color="orange")
         if required:
             st.error(f"{required} · Actual contribution margin is below the automatic no-go threshold of "
-                     f"{pricing['guardrails']['auto_no_go_below']}.")
+                     f"{prose(pricing['guardrails']['auto_no_go_below'])}.")
         elif draft is not None:
             st.subheader(draft.verdict, anchor=False)
         else:
@@ -826,14 +795,14 @@ def _decision_tab(strategy_input, draft, score, scope, pricing, win, risk, chang
             st.text(draft.lot)
 
         metrics = st.columns(4)
-        metrics[0].metric("Opportunity score", _number(score["base_score"], 2))
-        metrics[0].caption(f"Sensitivity · {_range_text(score['sensitivity'])}")
+        metrics[0].metric("Opportunity score", score_text(score["base_score"]))
+        metrics[0].caption(f"Sensitivity · {range_text(score['sensitivity'], whole, suffix='/100')}")
         if score["indicative"]:
             metrics[0].caption("INDICATIVE, based on assumptions")
-        metrics[1].metric("Win probability", f"{win['base_probability']:.1%}")
+        metrics[1].metric("Win probability", percent(win["base_probability"]))
         metrics[1].caption(f"Sensitivity · {_probability_label(win['probability'])}")
-        metrics[2].metric("Risk score", _number(risk["base_score"], 2))
-        metrics[2].caption(f"{risk['base_level']} · Sensitivity {_range_text(risk['score'])}")
+        metrics[2].metric("Risk score", score_text(risk["base_score"]))
+        metrics[2].caption(f"{risk['base_level']} · Sensitivity {range_text(risk['score'], whole, suffix='/100')}")
         recommended = draft.recommended_scenario.capitalize() if draft is not None and draft.recommended_scenario else "—"
         metrics[3].metric("Recommended scenario", recommended)
         if draft is not None:
@@ -867,8 +836,8 @@ def _show_strategy(draft, strategy_input, pricing) -> None:
         st.info("Confirm the pricing basis to prepare negotiation plans for eligible scenarios.")
     for plan in draft.negotiation:
         quote = pricing["scenarios"][plan.scenario]["price_eur"]
-        with st.expander(f"{plan.scenario.capitalize()} · €{quote:.3f} per parcel"):
-            st.caption(f"Minimum blended rate for the current scope · €{pricing['walk_away_eur']:.3f} per parcel")
+        with st.expander(f"{plan.scenario.capitalize()} · {euro_price(quote)} per parcel"):
+            st.caption(f"Minimum blended rate for the current scope · {euro_price(pricing['walk_away_eur'])} per parcel")
             for label, claim in (("When to use", plan.when_to_use), ("Concessions", plan.concessions),
                                  ("Walk-away point", plan.walk_away)):
                 st.markdown(f"**{label}**")
@@ -876,13 +845,13 @@ def _show_strategy(draft, strategy_input, pricing) -> None:
 
     st.subheader("Ranked follow-ups", anchor=False)
     for rank, step in enumerate(draft.follow_ups, 1):
-        with st.expander(f"{rank}. {step.action}", expanded=rank == 1):
+        with st.expander(f"{rank}. {prose(step.action)}", expanded=rank == 1):
             st.text(f"Owner · {step.owner}")
-            st.text(step.question)
+            st.text(prose(step.question))
             _show_citations(step.evidence_ids, evidence)
 
     st.subheader("Client email draft", anchor=False)
-    st.code(f"Subject: {draft.client_email.subject}\n\n{draft.client_email.body}", language=None, wrap_lines=True)
+    st.code(prose(f"Subject: {draft.client_email.subject}\n\n{draft.client_email.body}"), language=None, wrap_lines=True)
 
 
 def _show_pipeline(entries, current_analysis) -> None:
@@ -895,15 +864,15 @@ def _show_pipeline(entries, current_analysis) -> None:
                "The ranking uses the base case. Indicative economics are marked and remain subject to confirmation.")
     st.dataframe([{
         "Rank": row["rank"], "Opportunity": row["name"], "Verdict": row["verdict"],
-        "Expected annual contribution": f"€{row['base_expected']:,.0f}" if row["base_expected"] is not None else "Pending",
-        "Contribution sensitivity": _range_text(row["expected"], "€", decimals=0),
+        "Expected annual contribution": euro_total(row["base_expected"]) if row["base_expected"] is not None else "Pending",
+        "Contribution sensitivity": range_text(row["expected"], euro_total),
         "Pricing basis": "Indicative" if row["indicative"] else "Modeled" if row["base_revenue"] is not None else "Pending",
-        "Opportunity score": _number(row["base_score"], 2) if row["base_score"] is not None else "Pending",
+        "Opportunity score": score_text(row["base_score"]) if row["base_score"] is not None else "Pending",
         "Risk level": row["base_risk_level"] or row["risk_level"],
-        "Serviceable annual revenue": f"€{row['base_revenue']:,.0f}" if row["base_revenue"] is not None else "Pending",
-        "Win probability": f"{row['base_probability']:.1%}" if row["base_probability"] is not None else _probability_label(row["probability"]),
-        "Balanced margin": f"{row['margin']:.1%}" if row["margin"] is not None else "Pending",
-        "Main risk": row["main_risk"], "Next action": row["next_action"],
+        "Serviceable annual revenue": euro_total(row["base_revenue"]) if row["base_revenue"] is not None else "Pending",
+        "Win probability": percent(row["base_probability"]) if row["base_probability"] is not None else _probability_label(row["probability"]),
+        "Balanced margin": percent(row["margin"]) if row["margin"] is not None else "Pending",
+        "Main risk": row["main_risk"], "Next action": prose(row["next_action"]),
     } for row in rows], hide_index=True, column_config={"Rank": st.column_config.NumberColumn(format="%d")})
     if current_analysis:
         _show_sources_link("Pipeline", "View current opportunity sources")
@@ -923,7 +892,7 @@ def _show_pipeline(entries, current_analysis) -> None:
         except (ValidationError, ValueError, RuntimeError, OSError):
             st.error("The ranking explanation could not be validated. Try generating it again.")
     if explanation:
-        st.text(explanation)
+        st.text(prose(explanation))
 
 
 def _show_risk(report) -> None:
@@ -932,8 +901,8 @@ def _show_risk(report) -> None:
         return
 
     score = report["score"]
-    st.metric("Risk out of 100", _number(report["base_score"], 2), help="Base-case risk. Higher scores indicate greater risk.")
-    st.caption(f"{report['base_level']} · Sensitivity {_range_text(score)} ({report['level']})")
+    st.metric("Risk out of 100", score_text(report["base_score"]), help="Base-case risk. Higher scores indicate greater risk.")
+    st.caption(f"{report['base_level']} · Sensitivity {range_text(score, whole, suffix='/100')} ({report['level']})")
     medium, high = LEVEL_THRESHOLDS
     gauge = {
         "axis": {"range": [0, 100], "tickvals": [0, medium, high, 100]},
@@ -947,30 +916,30 @@ def _show_risk(report) -> None:
     chart = go.Figure(go.Indicator(mode="gauge", value=report["base_score"], gauge=gauge))
     chart.update_layout(height=215, margin={"t": 16, "b": 24, "l": 30, "r": 30})
     st.plotly_chart(chart, width="stretch", config={"displayModeBar": False})
-    st.caption(f"Low below {medium} · Medium from {medium} to below {high} · High from {high}")
+    st.caption(f"Low below {score_text(medium)} · Medium from {score_text(medium)} to below {score_text(high)} · High from {score_text(high)}")
     st.caption("The three categories have equal weight, and rules have equal weight within a category.")
 
     if report["auto_no_go"]:
-        st.error("Automatic no-go. The balanced contribution margin is below 9%.")
+        st.error("Automatic no-go. The balanced contribution margin is below 9.0%.")
     for column, category in zip(st.columns(len(CATEGORIES)), CATEGORIES):
         with column:
-            st.metric(category, _number(report["base_sub_scores"][category], 2))
-            st.caption(f"Sensitivity · {_range_text(report['sub_scores'][category])}")
+            st.metric(category, score_text(report["base_sub_scores"][category]))
+            st.caption(f"Sensitivity · {range_text(report['sub_scores'][category], whole, suffix='/100')}")
 
     for category in CATEGORIES:
         with st.expander(f"{category} risk rules"):
             for rule in report["rules"]:
                 if rule["category"] != category:
                     continue
-                points = _range_text({bound: f"{value:.2f}" for bound, value in rule["points"].items()})
-                st.markdown(f"**{rule['name']}** · {rule['base_points']:.2f} base points · Sensitivity {points} · {rule['status']}")
-                st.write(rule["reason"])
+                points = range_text(rule["points"], whole, suffix="/100")
+                st.markdown(f"**{rule['name']}** · {score_text(rule['base_points'])} base score · Sensitivity {points} · {rule['status']}")
+                st.write(prose(rule["reason"]))
                 if rule["base_basis"]:
-                    st.caption(f"ASSUMPTION · {rule['base_basis']}")
+                    st.caption(f"ASSUMPTION · {prose(rule['base_basis'])}")
                 for source in rule["sources"]:
                     st.text(f"{source['document']} · {source['section']}\n“{source['quote']}”")
                 if rule["follow_up"]:
-                    st.text(f"Follow-up · {rule['follow_up']}")
+                    st.text(f"Follow-up · {prose(rule['follow_up'])}")
 
 
 @st.cache_data(show_spinner=False)
@@ -981,18 +950,18 @@ def _backtest_results(history_revision):
 def _show_backtest() -> None:
     result = _backtest_results(HIST.stat().st_mtime_ns)
     columns = st.columns(2)
-    columns[0].metric("Mean ROC AUC", f"{result['auc']:.3f}")
-    columns[1].metric("Mean accuracy", f"{result['accuracy']:.1%}")
+    columns[0].metric("Mean ROC AUC", percent(result["auc"]))
+    columns[1].metric("Mean accuracy", percent(result["accuracy"]))
     st.caption(
-        f"Five stratified folds on {result['n']} historical deals. Accuracy uses a 50% threshold. "
-        "The starter benchmark is about 0.69 AUC. This check uses held-out folds in dataset order."
+        f"Five stratified folds on {result['n']:,} historical deals. Accuracy uses a 50.0% threshold. "
+        f"The starter benchmark is about {percent(M['cv_auc'])} AUC. This check uses held-out folds in dataset order."
     )
     st.caption(f"Historical timing has {result['date_granularity']} granularity. Exact bid dates are needed for point-in-time validation.")
     with st.expander("Calibration · held-out predictions", expanded=True):
         st.dataframe([{
-            "Probability band": row["band"], "Deals": row["count"],
-            "Mean predicted": f"{row['predicted']:.1%}" if row["count"] else "—",
-            "Observed win rate": f"{row['observed']:.1%}" if row["count"] else "—",
+            "Probability band": prose(row["band"]), "Deals": row["count"],
+            "Mean predicted": percent(row["predicted"]) if row["count"] else "—",
+            "Observed win rate": percent(row["observed"]) if row["count"] else "—",
         } for row in result["calibration"]], hide_index=True)
     with st.expander("Historical EDA figures"):
         figures = Path(__file__).resolve().parent / "analysis" / "figures"
@@ -1039,16 +1008,16 @@ def _show_contradictions(result: Reconciliation) -> None:
                         if index == conflict.preferred_index:
                             st.badge("Preferred position", color="orange")
                         st.text(statement.who)
-                        st.text(statement.what)
+                        st.text(prose(statement.what))
                         location = [statement.source_doc, statement.source_section]
                         if statement.source_date is not None:
                             location.append(statement.source_date)
                         st.text(" · ".join(location))
                         st.text(statement.quote)
             st.markdown("**Why this position**")
-            st.text(conflict.reason)
+            st.text(prose(conflict.reason))
             st.markdown("**Follow-up question**")
-            st.text(conflict.follow_up_question)
+            st.text(prose(conflict.follow_up_question))
 
 
 def _analyse_profile(chunks, analyse, stage):
@@ -1104,7 +1073,7 @@ def _profile_tab(chunks, profile, result, checks):
         questions = list(dict.fromkeys([*questions, *apply_overrides(profile, overrides).follow_up_questions]))
     if questions:
         with st.expander("Follow-up questions"):
-            st.dataframe({"Question": questions}, hide_index=True)
+            st.dataframe({"Question": [prose(question) for question in questions]}, hide_index=True)
     return overrides
 
 
@@ -1275,7 +1244,7 @@ def main() -> None:
                         chunks=st.session_state.ingest_chunks, original=original, profile=profile, checks=checks,
                         reconciliation=reconciliation, scope=scope, pricing=pricing, win=win, score=score, risk=risk,
                         strategy=draft, evidence=strategy_input["evidence"] if strategy_input else None,
-                        audit_flags=source_trap_flags(st.session_state.ingest_chunks), format_value=_value_text,
+                        audit_flags=source_trap_flags(st.session_state.ingest_chunks),
                     ))
             elif label == "Pipeline":
                 if tab.open:

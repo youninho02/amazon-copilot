@@ -15,6 +15,7 @@ from pptx.oxml.xmlchemy import OxmlElement
 from pptx.oxml.ns import qn
 from pptx.util import Inches, Pt
 
+from copilot.display import euro_price, range_text, whole
 from copilot.feasibility import _has_source, _reported
 
 
@@ -218,9 +219,9 @@ def _volume(scope):
     for y, label, values, color in ((2.42, "Reported volume, normalized", declared, "879BB0"),
                                      (3.72, "Estimated eligible volume", eligible, "B65B00")):
         low, high = values["low"], values["high"]
-        number = f"{low:,}" if low == high else f"{low:,} to {high:,}"
+        number = range_text(values, whole, suffix=" parcels/day")
         slide.text(label, .76, y, 6.60, .46, 22, NAVY, True, "Panel heading")
-        slide.text(f"{number} parcels/day", 8.67, y, 3.90, .46, 19, NAVY, True)
+        slide.text(number, 8.67, y, 3.90, .46, 19, NAVY, True)
         slide.rect(.76, y + .62, 11.81, .22, LINE)
         slide.rect(.76, y + .62, 11.81 * high / scale, .22, WARM if color == "B65B00" else PALE)
         slide.rect(.76, y + .62, 11.81 * low / scale, .22, color)
@@ -287,13 +288,13 @@ def _pricing(scope, pricing):
         slide.text("Indicative rate card", .76, 2.09, 11.8, .41, 18, NAVY, True, "Panel heading")
         bands = list(grid)
         sample = list(dict.fromkeys(bands[i * (len(bands) - 1) // 3] for i in range(4)))
-        rows = [(_excerpt(band, 48), *(f"€{grid[band][region]:.2f}" if region in grid[band] else "Pending"
+        rows = [(_excerpt(band, 48), *(euro_price(grid[band][region]) if region in grid[band] else "Pending"
                                        for region in regions)) for band in sample]
         slide.table(("Weight band", *regions), rows, (3.65, *((8.16 / len(regions),) * len(regions))),
                     y=2.64, row_height=.51, size=16)
         add_ons = {row["service"]: row["price_eur"] for row in pricing.get("add_ons", ())}
         if {"SOD", "OTP"} <= add_ons.keys():
-            slide.text(f"Photo (POUD) included. Signature (SOD) +€{add_ons['SOD']:.2f} and OTP +€{add_ons['OTP']:.2f} per parcel.",
+            slide.text(f"Photo (POUD) included. Signature (SOD) +{euro_price(add_ons['SOD'])} and OTP +{euro_price(add_ons['OTP'])} per parcel.",
                        .76, 5.36, 11.8, .44, 16, SLATE)
         slide.text("Assumption: indicative rates use the current parcel mix. Confirm the mix, zones and full rate card before quoting.",
                    .76, 5.98, 11.8, .67, 16, SLATE)

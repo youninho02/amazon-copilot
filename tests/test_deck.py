@@ -38,7 +38,7 @@ def test_deck_has_client_quote_exclusions_pricing_and_pdf_parity(monkeypatch):
                 contents.extend(cell.text for row in shape.table.rows for cell in row.cells)
         contents.append(slide.notes_slide.notes_text_frame.text)
     text = "\n".join(contents)
-    for expected in (quote, "France", "second carrier", "98.7%", "after approval", "Pilot", "Indicative rate card"):
+    for expected in (quote, "France", "second carrier", "98.7%", "3,800 parcels/day", "2,850 parcels/day", "after approval", "Pilot", "Indicative rate card"):
         assert expected in text
     assert all(term not in text.casefold() for term in ("internal-secret", "risk score", "win probability", "contribution margin"))
     assert f"€{next(row['price_eur'] for row in prices['rate_card'] if row['status'] == 'served' and row['region'] == 'Spanish Peninsula'):.2f}" in text
