@@ -1,3 +1,3 @@
 # 30-second pitch
 
-Amazon Shipping teams lose time reconciling tenders, emails, and parcel forecasts before they can price a deal. Our copilot cites the evidence, identifies the parcels Amazon can serve, and prices that scope. In the Tecnomania tender, it found an eligible lot of up to 5,685 parcels/day. The business developer can take a partial bid to leadership with a defensible draft quote, clear exclusions, and specific questions to confirm with the client.
+Tecnomania forecasts 2.92 million parcels a year. Amazon can serve about 1.9 million. Our copilot checks which parcels qualify before it prices the deal. Take Pink Papaya. Pricing all 3,800 parcels a day puts the quote in the wrong tier. At the volume Amazon can actually deliver, that quote would leave just 8.4% margin. The copilot flags it as a no-go before it reaches the customer.
