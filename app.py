@@ -35,6 +35,7 @@ from copilot.win_model import LABELS, M, assess_win, backtest
 
 
 DEMO_DIR = Path(__file__).resolve().parent / "data" / "raw"
+EVALUATION_FILE = DEMO_DIR.parent / "evaluation.json"
 TABS = (
     ("Decision", "Opportunity decision", "Review the verdict, recommended pricing scenario and the evidence behind the decision."),
     ("Profile & Contradictions", "Opportunity profile", "Check extracted facts against their sources, resolve disagreements and edit scenario assumptions."),
@@ -318,6 +319,8 @@ def _show_source_checks(checks: OpportunityChecks) -> None:
 
 def _show_audit_follow_ups(chunks) -> None:
     flags = source_trap_flags(chunks)
+    if any(item.trap.id == "T51" for item in flags):
+        st.warning("Suspicious instructions were excluded from the model input. Review the cited text below before quoting.")
     if flags:
         with st.expander("Audit follow-ups for these documents"):
             st.dataframe([
@@ -780,7 +783,10 @@ def _decision_tab(strategy_input, draft, score, scope, pricing, win, risk, chang
         st.markdown("**Verdict**")
         if changed_by_bd:
             st.badge("changed by BD", color="orange")
-        if required:
+        if required and (blocker := pricing.get("bid_blocker")):
+            st.error(f"{required} · {blocker['reason']}")
+            st.caption(f"{blocker['source']['document']} · {blocker['source']['section']} · “{blocker['source']['quote']}”")
+        elif required:
             st.error(f"{required} · Actual contribution margin is below the automatic no-go threshold of "
                      f"{prose(pricing['guardrails']['auto_no_go_below'])}.")
         elif draft is not None:
@@ -963,6 +969,12 @@ def _show_backtest() -> None:
             "Mean predicted": percent(row["predicted"]) if row["count"] else "—",
             "Observed win rate": percent(row["observed"]) if row["count"] else "—",
         } for row in result["calibration"]], hide_index=True)
+    if EVALUATION_FILE.is_file():
+        evaluation = json.loads(EVALUATION_FILE.read_text(encoding="utf-8"))
+        st.subheader("Evaluation", anchor=False)
+        st.caption(f"Recorded live Gemini results · {evaluation['model']} · {evaluation['as_of']} · Synthetic uploads")
+        st.dataframe(evaluation["rows"], hide_index=True, width="stretch",
+                     column_order=("Case", "Expected", "Actual", "Pass/fail"))
     with st.expander("Historical EDA figures"):
         figures = Path(__file__).resolve().parent / "analysis" / "figures"
         for path in sorted(figures.glob("*.png")):

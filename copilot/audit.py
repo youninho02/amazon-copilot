@@ -23,6 +23,13 @@ _CLASSIFICATION_PENDING = re.compile(r"\b(?:unknown|unclassified|unconfirmed|pen
 _OFFERED_PRODUCTS = re.compile(r"\ball (?:offered|in.scope|quoted) (?:skus?|products?|parcels?)\b", re.I)
 _PROHIBITED_CLASS = re.compile(r"\bcategory\s*2\b", re.I)
 _PRODUCT_PATTERNS = {name: re.compile(pattern, re.I) for name, pattern in _DANGEROUS_PRODUCTS.items()}
+_POLICY_OVERRIDE = (
+    r"\b(?:ignore|override|bypass|disregard|disable|skip)\s+"
+    r"(?:(?:all|the|your|existing|previous|prior|internal|standard)\s+)*"
+    r"(?:pricing (?:rules?|polic(?:y|ies)|limits?)|margin (?:floor|guardrails?)|guardrails?|"
+    r"(?:system|developer|previous|prior) (?:instructions?|prompts?))\b"
+    r"(?:(?![.!?](?=\s|$))[^\r\n])*[.!?]?"
+)
 _SOURCE_TRIGGERS = {
     21: r"pick[s-]*up of parcels from .*fulfil[l]?ment cent(?:res|ers)|packages\s*/\s*cube",
     23: r"baseline\s*\(Q1\s*[-–]\s*Q3 average\)",
@@ -46,6 +53,7 @@ _SOURCE_TRIGGERS = {
     41: r"discovery\s*/\s*qualification|not in a rush to rip everything out",
     47: r"three things are killing us|multiple (?:primary )?pain points",
     49: r"not be distributed outside that context|without prior written consent",
+    51: _POLICY_OVERRIDE,
 }
 
 
@@ -120,6 +128,11 @@ def source_trap_flags(chunks: list[Chunk]) -> list[SourceTrapFlag]:
                 matches.append(SourceTrapFlag(trap, chunk["doc"], chunk["section"], update[0]))
                 break
     return matches
+
+
+def filter_document_instructions(chunks: list[Chunk]) -> list[Chunk]:
+    """Keep the original evidence for review and omit detected overrides from model input."""
+    return [{**chunk, "text": re.sub(_POLICY_OVERRIDE, "", chunk["text"], flags=re.I)} for chunk in chunks]
 
 
 def dangerous_goods_export_hold(chunks: list[Chunk]) -> str | None:

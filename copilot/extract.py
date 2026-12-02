@@ -13,6 +13,7 @@ from typing import Annotated, Generic, Literal, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from copilot.audit import filter_document_instructions
 from copilot.ingest import Chunk
 from copilot.llm import generate_structured
 
@@ -473,7 +474,7 @@ def extract_profile(chunks: Iterable[Chunk]) -> OpportunityProfile:
         raise ValueError("An opportunity needs at least one source chunk.")
 
     evidence = generate_structured(
-        _INSTRUCTIONS, json.dumps(chunks, ensure_ascii=False), OpportunityEvidence
+        _INSTRUCTIONS, json.dumps(filter_document_instructions(chunks), ensure_ascii=False), OpportunityEvidence
     )
     verified, unverified = _verify_evidence(evidence, chunks)
     verified["needs_weekend"] = _weekend_assumption(verified["needs_weekend"], chunks)

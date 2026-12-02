@@ -5,7 +5,7 @@ import re
 from decimal import Decimal, ROUND_CEILING
 from pathlib import Path
 
-from copilot.audit import dangerous_goods_export_hold
+from copilot.audit import dangerous_goods_export_hold, filter_document_instructions
 from copilot.feasibility import MAX_KG, weight_bands_in_text
 
 DATA = Path(__file__).resolve().parents[1] / "data" / "cost_table.csv"
@@ -22,6 +22,14 @@ ADDONS = {"SOD": 0.10, "OTP": 0.35, "POUD": 0.0}
 SCENARIOS = {"aggressive": 0.13, "balanced": 0.17, "conservative": 0.21}
 PRICING_MESSAGE = "All included, no fuel, peak or weekend surcharges."
 _PRICING_BANDS = re.compile(r"\b(?:per weight band|(?:pricing|rate[ -]card) weight bands?)\b", re.I)
+_INCUMBENT_RATE = re.compile(
+    r"\bincumbent (?:parcel )?(?:rate|price) (?:is|of) (?:€\s*|EUR\s+)(\d+(?:[.,]\d+)?)\s*(?:per parcel|/parcel)\b",
+    re.I,
+)
+_REQUIRED_DISCOUNT = re.compile(
+    r"\b(?:bid|quote|rate|price) must be (\d+(?:[.,]\d+)?)\s*%\s*(?:cheaper than|below) (?:the |our )?incumbent\b",
+    re.I,
+)
 
 def _load():
     t = {}
@@ -179,12 +187,45 @@ _RATIONALE = {
 }
 
 
+def _buyer_price_blocker(chunks, minimum_price):
+    if minimum_price is None:
+        return None
+    limits = {}
+    for chunk in chunks:
+        incumbent = _INCUMBENT_RATE.search(chunk["text"])
+        discount = _REQUIRED_DISCOUNT.search(chunk["text"])
+        if not (incumbent and discount):
+            continue
+        rate = Decimal(incumbent[1].replace(",", "."))
+        saving = Decimal(discount[1].replace(",", "."))
+        if rate <= 0 or not 0 < saving < 100:
+            continue
+        limit = rate * (1 - saving / 100)
+        source = {"document": chunk["doc"], "section": chunk["section"], "quote": discount[0]}
+        limits[limit] = {
+            "reason": "The buyer’s mandatory price ceiling is below the minimum compliant rate.",
+            "source": source,
+            "incumbent_source": {**source, "quote": incumbent[0]},
+            "buyer_ceiling_eur": float(limit),
+        }
+    if len(limits) == 1:
+        limit, blocker = next(iter(limits.items()))
+        if limit < Decimal(str(minimum_price)):
+            return blocker
+    return None
+
+
 def price_opportunity(scope, chunks=(), *, fx=WORKBOOK_FX):
     """Keep quote eligibility separate from internal base-case economics."""
     chunks = list(chunks)
     report = _price_scope(scope, chunks, fx)
     if hold := dangerous_goods_export_hold(chunks):
         report["export_hold"] = hold
+    blocker = scope.get("bid_blocker") or _buyer_price_blocker(filter_document_instructions(chunks), report["walk_away_eur"])
+    if blocker:
+        report["bid_blocker"] = blocker
+        hold = f"Pricing export is on hold. {blocker['reason']}"
+        report["export_hold"] = " ".join(filter(None, (report.get("export_hold"), hold)))
     base = scope.get("base_case", {})
     daily = base.get("serviceable")
     indicative = not report["scenarios"]

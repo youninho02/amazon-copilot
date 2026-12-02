@@ -182,7 +182,11 @@ def _success(categories, sources):
     return slide
 
 
-def _proposal(scope):
+def _proposal(scope, pricing):
+    if pricing.get("bid_blocker"):
+        slide = _page("No offer for the current terms", "We can revisit if the tender requirements change.")
+        slide.text("The current request cannot be offered as submitted.", .76, 2.45, 11.6, .65, 29, NAVY, True)
+        return slide
     names = [_client_text(name) for name in scope.get("not_served_regions", [])]
     regions = ", ".join(name for name in names if name)
     offer = scope.get("offer", {})
@@ -262,6 +266,10 @@ def _response(categories, sources):
 
 
 def _pricing(scope, pricing):
+    if pricing.get("bid_blocker"):
+        slide = _page("No rate card for this tender", "Rates can be revisited if the tender terms change.")
+        slide.text("No rates are proposed for the current request.", .76, 2.60, 11.75, .90, 29, NAVY, True)
+        return slide
     if pricing.get("export_hold"):
         slide = _page("Pricing pending classification", "Rates will follow once the offered parcel mix is confirmed.")
         slide.text("Confirm dangerous-goods classification before quoting.", .76, 2.60, 11.75, .90, 29, NAVY, True)
@@ -341,7 +349,9 @@ def _next_steps(scope, pricing, categories, checks):
     ]
     if "Slow claims" in categories:
         rows[2] = ("Pilot", "Name an integration owner and agree how to track claims from submission to credit.")
-    if pricing.get("export_hold"):
+    if pricing.get("bid_blocker"):
+        rows = [("Tender terms", "Confirm whether the requirements can be revised before discussing an offer.")]
+    elif pricing.get("export_hold"):
         rows.insert(2, ("Classification", "Confirm transport classification for the products in the proposed parcel mix."))
     elif not pricing.get("scenarios"):
         rows.insert(2, ("Rates", "Agree the measurable shipment mix for the indicative rate card."))
@@ -371,7 +381,7 @@ def proposal_slides(company=None, *, profile=None, scope=None, pricing=None, rec
     client_sources = list(dict.fromkeys(source for fact in facts if (source := _source(fact))))
     slides = [
         _cover(_excerpt(_client_text(company), 95), company_source),
-        _challenge(facts, categories), _success(categories, client_sources), _proposal(scope),
+        _challenge(facts, categories), _success(categories, client_sources), _proposal(scope, pricing),
         _volume(scope), _service(), _response(categories, client_sources), _pricing(scope, pricing),
         _implementation(categories), _governance(), _next_steps(scope, pricing, categories, checks),
     ]

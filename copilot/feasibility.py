@@ -5,6 +5,7 @@ import unicodedata
 from collections import defaultdict
 
 from copilot.assumptions import is_bd_assumption
+from copilot.audit import filter_document_instructions
 from copilot.extract import normalize_quote
 
 
@@ -172,8 +173,15 @@ def service_fit_bounds(scope):
                   min(1, served["high"] / low_total) if low_total > 0 else float(served["high"] > 0))
 
 
+_REFUSES_SPLIT = re.compile(
+    r"\b(?:will not|won['’]t|do not|cannot|can['’]t) accept (?:a )?(?:partial (?:offer|bid)|(?:a )?split award)\b",
+    re.I,
+)
+
+
 def assess_profile(profile, reconciliation=None, *, chunks=()):
     """Size the forward opportunity and retain the evidence and unknowns used."""
+    chunks = list(chunks)
     follow_ups, assumptions, sources = [], {}, []
 
     def cite(field, facts):
@@ -394,7 +402,20 @@ def assess_profile(profile, reconciliation=None, *, chunks=()):
     base_serviceable = round(declared_base * geo_base * size_base * (1 - b2b_base) * forward_factor) if declared_base is not None else None
     requested_base = declared_base + ((separate_returns["low"] + separate_returns["high"]) / 2
                                       if separate_returns and not returns_in_total else 0) if declared_base is not None else None
+    blocker = None
+    if by_region["outside"] or heavy or oversized or (requirement and requirement.value) or (pudo and pudo.value):
+        refusal = next(((chunk, match[0]) for chunk in filter_document_instructions(chunks)
+                        if (match := _REFUSES_SPLIT.search(chunk["text"]))), None)
+        if refusal:
+            chunk, quote = refusal
+            blocker = {
+                "reason": "The buyer rules out a partial offer and the full requested scope exceeds the service limits.",
+                "source": {"document": chunk["doc"], "section": chunk["section"], "quote": quote},
+            }
+    if blocker:
+        offered_regions = []
     return {
+        **({"bid_blocker": blocker} if blocker else {}),
         "declared": rounded(declared), "conversion": daily.value.conversion if daily is not None else None,
         "geo_fit": _range(round(eligible, 6), round(geo_hi, 6)), "not_served_regions": list(dict.fromkeys(outside)),
         "unresolved_regions": list(dict.fromkeys(unresolved)),

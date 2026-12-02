@@ -90,7 +90,7 @@ def provisional_verdict(scope, pricing, risk):
     """Refresh the decision while a new narrative is pending."""
     from copilot.pricing import GUARDRAILS
 
-    if risk.get("auto_no_go") or any(item["actual_margin"] < GUARDRAILS["auto_no_go_below"]
+    if pricing.get("bid_blocker") or risk.get("auto_no_go") or any(item["actual_margin"] < GUARDRAILS["auto_no_go_below"]
                                     for item in pricing["scenarios"].values()):
         return "NO-GO"
     if scope["serviceable"] is not None and scope["declared"]["low"] > 0 and scope["serviceable"]["high"] == 0:

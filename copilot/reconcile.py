@@ -14,6 +14,7 @@ from copilot.extract import (
     Fact, OpportunityProfile, StrictModel, TableTotal, audit_percentage_tables,
     normalize_quote, table_rows,
 )
+from copilot.audit import filter_document_instructions
 from copilot.ingest import Chunk, parse_source_date
 from copilot.llm import generate_structured
 
@@ -439,7 +440,7 @@ def reconcile_profile(
     ])
     payload = {
         "profile": profile.model_dump(mode="json"),
-        "chunks": chunks,
+        "chunks": filter_document_instructions(chunks),
         "checks": checks.model_dump(mode="json"),
     }
     proposal = generate_structured(

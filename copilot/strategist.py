@@ -6,7 +6,7 @@ import unicodedata
 from decimal import Decimal, InvalidOperation
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, ValidationError
 
 from copilot.assumptions import BD_SOURCE
 from copilot.extract import StrictModel
@@ -21,7 +21,7 @@ Verdict = Literal["GO", "GO PARTIAL", "NURTURE", "NO-GO"]
 
 class EvidenceText(StrictModel):
     text: str
-    evidence_ids: list[str]
+    evidence_ids: list[str] = Field(min_length=1)
 
 
 class NegotiationPlan(StrictModel):
@@ -35,7 +35,7 @@ class FollowUp(StrictModel):
     action: str
     owner: str
     question: str
-    evidence_ids: list[str]
+    evidence_ids: list[str] = Field(min_length=1)
 
 
 class ClientEmail(StrictModel):
@@ -112,9 +112,10 @@ Use the literal keys of the evidence object as evidence_ids. Copy only IDs that 
 follow-up needs an action, a role as owner and a question ending in a question mark.
 
 Keep all prose qualitative. Omit figures, currency amounts, dates, numeric words and numbered lists. Only the structured
-lot field can contain numbers copied from the supplied lot. Refer to unsupported routes or services as excluded scope.
+lot field can contain numbers copied from the supplied lot. In prose, write "home delivery" instead of abbreviations
+containing digits. Discuss out-of-scope shipments collectively without naming excluded routes, services or parcel limits.
 Keep all proposals conditional on verifying the parcel mix and any open tender or compliance requirements. In the client
-email, ask concise questions about the eligible parcel mix or scope. Omit internal metrics and commitments.
+email, ask concise questions about the eligible parcel mix or scope. Omit all numbers, internal metrics and commitments.
 """.strip()
 
 _NUMBER_WORD = (
@@ -430,6 +431,7 @@ def build_strategy_input(profile, reconciliation, scope, pricing, win, score, ri
     verified_margins = [margin for margin in [*margins.values(), score.get("margin")] if margin is not None]
     force_no_go = risk["auto_no_go"] or any(round(margin, 12) < GUARDRAILS["auto_no_go_below"]
                                            for margin in verified_margins)
+    force_no_go = force_no_go or bool(pricing.get("bid_blocker"))
     constraints = {
         "required_verdict": "NO-GO" if force_no_go else None,
         "available_scenarios": [] if force_no_go else [
@@ -532,12 +534,28 @@ def generate_strategy(payload):
     """Regenerate invalid prose with the same evidence and a bounded retry budget."""
     allowed_numbers, client_numbers = _validation_numbers(payload)
     input_text = json.dumps(payload, ensure_ascii=False, sort_keys=True, allow_nan=False)
-    instructions = _INSTRUCTIONS
+    blocker_note = ""
+    if payload["pricing"].get("bid_blocker"):
+        blocker_note = (
+            "\nThe documented bid blocker requires NO-GO. Cite its source and explain what would have to change. "
+            "Do not propose a split, quote, or discount for this tender. Refer to excluded locations and "
+            "parcel categories collectively as out-of-scope shipments."
+        )
+    instructions = _INSTRUCTIONS + blocker_note
     for attempt in range(1, 4):
-        draft = generate_structured(instructions, input_text, Strategy)
-        issues = list(_validation_issues(draft, payload, allowed_numbers, client_numbers))
-        if not issues:
-            return draft
-        instructions = f"{_QUALITATIVE_RETRY}\nRewrite {attempt}. Correct these validation errors: {', '.join(issues)}."
+        try:
+            draft = generate_structured(instructions, input_text, Strategy)
+        except ValidationError:
+            issues = ["invalid structured strategy fields"]
+        else:
+            issues = list(_validation_issues(draft, payload, allowed_numbers, client_numbers))
+            if not issues:
+                return draft
+        evidence_keys = ", ".join(payload["evidence"])
+        instructions = (
+            f"{_QUALITATIVE_RETRY}{blocker_note}\nRewrite {attempt}. Correct these validation errors: {', '.join(issues)}. "
+            f"Every evidence_ids list must have at least one of these keys: {evidence_keys}. "
+            "Ask only questions anchored in a cited fact, policy or eligibility requirement."
+        )
     raise StrategyValidationError("The strategy could not be validated after three attempts. Last errors: "
                                   + ", ".join(issues) + ".")
