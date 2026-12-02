@@ -39,7 +39,7 @@ def test_empty_and_cleared_uploads_and_section_selector_are_safe():
     app = AppTest.from_file(str(app_path), default_timeout=45).run()
     app.file_uploader[0].set_value([("empty.txt", b"", "text/plain")]).run()
     assert not app.exception
-    assert not any(button.label == "Extract profile" for button in app.button)
+    assert not any(button.label == "Analyse opportunity" for button in app.button)
     app.file_uploader[0].set_value([("notes.txt", b"Opportunity notes", "text/plain")]).run()
     app.file_uploader[0].set_value(None).run()
     next(widget for widget in app.selectbox if widget.label == "Open section").select("About / How it works").run()

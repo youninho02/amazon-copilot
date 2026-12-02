@@ -778,29 +778,36 @@ def _show_evidence_text(claim, evidence, *, citations=True) -> None:
         st.caption("Evidence · " + ", ".join(dict.fromkeys(claim.evidence_ids)))
 
 
-def _decision_tab(strategy_input, score, scope, pricing, win, risk, changed_by_bd):
+def _analyse_strategy(strategy_input, offline_snapshot, analyse):
     if strategy_input is None:
-        st.info("Extract a cited opportunity profile to assess the decision.")
         return None
-
     current = st.session_state.get("opportunity_strategy")
-    draft = current[1] if current is not None and current[0] == strategy_input else None
-    card = st.container(border=True)
-    if draft is None and st.button("Generate decision and strategy", type="primary"):
+    if current is not None and current[0] == strategy_input:
+        return current[1]
+
+    draft = None
+    if offline_snapshot is not None:
+        draft = cached_strategy(offline_snapshot, strategy_input)
+    elif analyse:
         try:
-            with st.spinner("Drafting the strategy and checking its evidence…"):
-                draft = generate_strategy(strategy_input)
-                st.session_state.opportunity_strategy = (strategy_input, draft)
-        except (MissingAPIKeyError, GeminiAuthenticationError, GeminiRateLimitError) as error:
-            st.error(str(error))
-        except StrategyValidationError as error:
+            draft = generate_strategy(strategy_input)
+        except (MissingAPIKeyError, GeminiAuthenticationError, GeminiRateLimitError, StrategyValidationError) as error:
             st.error(str(error))
         except (ValidationError, RuntimeError, OSError):
-            st.error("The strategy could not be generated. Retry to continue.")
+            st.error("The strategy could not be generated. Select Analyse opportunity to retry.")
+    if draft is not None:
+        st.session_state.opportunity_strategy = (strategy_input, draft)
+    return draft
+
+
+def _decision_tab(strategy_input, draft, score, scope, pricing, win, risk, changed_by_bd):
+    if strategy_input is None:
+        st.info("Analyse an opportunity to see the decision.")
+        return
 
     required = strategy_input["pricing"]["strategy_constraints"]["required_verdict"]
     evidence = strategy_input["evidence"]
-    with card:
+    with st.container(border=True):
         st.markdown("**Verdict**")
         if changed_by_bd:
             st.badge("changed by BD", color="orange")
@@ -812,7 +819,7 @@ def _decision_tab(strategy_input, score, scope, pricing, win, risk, changed_by_b
         else:
             verdict = provisional_verdict(scope, pricing, risk)
             st.subheader(verdict, anchor=False)
-            st.caption("Provisional verdict from the current scenario. Generate the decision and strategy for the cited narrative.")
+            st.caption("Provisional verdict from the current scenario. Select Analyse opportunity for the cited strategy.")
             if verdict in ("GO", "GO PARTIAL"):
                 st.text(scope["offer"]["lot"])
         if draft is not None and draft.lot:
@@ -844,12 +851,11 @@ def _decision_tab(strategy_input, score, scope, pricing, win, risk, changed_by_b
             _show_citations([key for line in draft.executive_summary for key in line.evidence_ids], evidence)
     st.subheader("Opportunity score breakdown", anchor=False)
     _show_opportunity_score(score, scope, pricing)
-    return draft
 
 
 def _show_strategy(draft, strategy_input, pricing) -> None:
     if draft is None:
-        st.info("Generate the decision and strategy in the Decision tab.")
+        st.info("Select Analyse opportunity to generate the strategy.")
         return
     evidence = strategy_input["evidence"]
     _show_evidence_text(draft.commercial_strategy, evidence)
@@ -1045,55 +1051,44 @@ def _show_contradictions(result: Reconciliation) -> None:
             st.text(conflict.follow_up_question)
 
 
-def _profile_tab(demo_snapshot=None):
-    chunks = st.session_state.ingest_chunks
-    if not chunks:
-        st.write("Upload opportunity files or load a demo to extract a cited profile.")
-        return {}
-    if "opportunity_profile" not in st.session_state and st.button("Extract profile", type="primary"):
-        try:
-            progress = st.progress(0, text="Extracting profile and validating citations")
-            try:
-                st.session_state.opportunity_profile = extract_profile(chunks)
-                st.session_state.pop("opportunity_checks", None)
-                progress.progress(100, text="Cited profile ready")
-            except Exception:
-                progress.empty()
-                raise
-        except (MissingAPIKeyError, GeminiAuthenticationError, GeminiRateLimitError) as error:
-            st.error(str(error))
-        except (ValidationError, RuntimeError, OSError):
-            st.error("The profile could not be extracted. Retry the request to continue.")
-
+def _analyse_profile(chunks, analyse, stage):
     profile = st.session_state.get("opportunity_profile")
     today = date.today()
     result = st.session_state.get("opportunity_reconciliation")
-    if result is not None and result.checks.as_of != today:
-        if demo_snapshot is not None:
-            result = refresh_reconciliation_dates(result, profile, today)
-            st.session_state.opportunity_reconciliation = result
-        else:
-            st.session_state.pop("opportunity_reconciliation", None)
-            result = None
-    if profile is not None and result is None and st.button("Reconcile evidence", type="primary"):
+    if result is not None:
+        result = refresh_reconciliation_dates(result, profile, today)
+        st.session_state.opportunity_reconciliation = result
+    if analyse:
+        operation = "extract the profile"
         try:
-            progress = st.progress(0, text="Reconciling sources and checking dates and figures")
-            try:
+            stage(15, "Extracting the profile and validating citations")
+            if profile is None:
+                profile = extract_profile(chunks)
+                st.session_state.opportunity_profile = profile
+                st.session_state.pop("opportunity_checks", None)
+            operation = "reconcile the evidence"
+            stage(30, "Reconciling evidence and checking dates and figures")
+            if result is None:
                 result = reconcile_profile(profile, chunks, as_of=today)
                 st.session_state.opportunity_reconciliation = result
-                progress.progress(100, text="Reconciliation ready")
-            except Exception:
-                progress.empty()
-                raise
         except (MissingAPIKeyError, GeminiAuthenticationError, GeminiRateLimitError) as error:
             st.error(str(error))
         except (ValidationError, RuntimeError, OSError):
-            st.error("The evidence could not be reconciled. Retry the request to continue.")
+            st.error(f"Could not {operation}. Select Analyse opportunity to retry.")
+    if not chunks:
+        return profile, result, None
 
     checks = result.checks if result is not None else st.session_state.get("opportunity_checks")
     if checks is None or checks.as_of != today:
         checks = run_checks(chunks, profile, as_of=today)
         st.session_state.opportunity_checks = checks
+    return profile, result, checks
+
+
+def _profile_tab(chunks, profile, result, checks):
+    if checks is None:
+        st.write("Upload opportunity files or load a demo to view a cited profile.")
+        return {}
     _show_source_checks(checks)
     _show_audit_follow_ups(chunks)
     if result is not None:
@@ -1176,19 +1171,13 @@ def main() -> None:
 
     st.html(WORKSPACE_STYLE)
     st.html(HERO)
-    progress = st.progress(5, text="Loading cached source evidence") if st.session_state.pop("demo_loading", False) else None
-
-    def stage(percent, label):
-        if progress is not None:
-            progress.progress(percent, text=label)
-
     _read_selected_files(files, demo_snapshot)
+    chunks = st.session_state.ingest_chunks
     if files:
         with st.container(border=True):
             st.markdown(f"**{source_label}**")
             for filename, _ in files:
                 st.text(filename)
-            chunks = st.session_state.ingest_chunks
             if chunks:
                 sections = "section" if len(chunks) == 1 else "sections"
                 st.caption(f"Read {len(chunks)} source {sections}.")
@@ -1201,43 +1190,50 @@ def main() -> None:
     else:
         st.info("Open Opportunity inputs to upload files for one opportunity or load an offline demo.")
 
+    edits = st.session_state.get("assumption_edits", {}).get(st.session_state.assumption_key, {}).get("values")
+    offline_baseline = demo_snapshot if not edits else None
+    analyse = bool(chunks and offline_baseline is None and st.button("Analyse opportunity", type="primary"))
+    demo_loading = st.session_state.pop("demo_loading", False)
+    progress = None
+    if analyse or demo_loading:
+        progress = st.progress(5, text="Loading cached evidence" if demo_loading else "Preparing source evidence")
+
+    def stage(percent, label):
+        if progress is not None:
+            progress.progress(percent, text=label)
+
+    original, reconciliation, checks = _analyse_profile(chunks, analyse, stage)
+    if analyse and reconciliation is None:
+        progress.empty()
+        progress = None
+
     tabs = _show_workspace_navigation()
-    stage(15, "Loading the cited profile")
     with tabs[1], st.container(border=True):
         st.subheader(TABS[1][1], anchor=False)
         st.caption(TABS[1][2])
         _show_sources_link(TABS[1][0])
-        overrides = _profile_tab(demo_snapshot)
-    original = st.session_state.get("opportunity_profile")
+        overrides = _profile_tab(chunks, original, reconciliation, checks)
     profile = original
     if overrides:
         profile = apply_overrides(profile, overrides)
-    reconciliation = st.session_state.get("opportunity_reconciliation")
-    stage(30, "Reconciliation and deadline checks ready")
-    offline_baseline = demo_snapshot is not None and not overrides
-    chunks = st.session_state.ingest_chunks
-    stage(40, "Loading service feasibility")
+    stage(40, "Assessing service feasibility")
     scope = assess_profile(profile, reconciliation, chunks=chunks) if profile is not None else None
-    stage(52, "Loading pricing scenarios")
+    stage(52, "Calculating pricing scenarios")
     pricing = price_opportunity(scope, chunks, fx=overrides.get("fx", WORKBOOK_FX)) if scope is not None else None
     if pricing is not None and "fx" in overrides:
         pricing["bd_fx"] = overrides["fx"]
         pricing["follow_ups"].append("Can Finance confirm the BD's USD-per-EUR scenario rate?")
-    stage(64, "Loading win probability and comparables")
+    stage(64, "Estimating win probability and finding comparables")
     win = assess_win(profile, scope, reconciliation) if scope is not None else None
-    checks = reconciliation.checks if reconciliation is not None else st.session_state.get("opportunity_checks")
-    stage(76, "Loading opportunity and risk scores")
+    stage(76, "Calculating opportunity and risk scores")
     risk = assess_risk(profile, scope, pricing, checks, reconciliation, win=win) if scope is not None and checks is not None else None
     score = opportunity_score(scope, pricing, win, _revenue_reference(HIST.stat().st_mtime_ns)) if scope is not None else None
     strategy_input = build_strategy_input(profile, reconciliation or checks, scope, pricing, win, score, risk) if risk is not None else None
-    stage(88, "Validating the cached decision and strategy")
-    if offline_baseline and strategy_input is not None:
-        current = st.session_state.get("opportunity_strategy")
-        if current is None or current[0] != strategy_input:
-            saved_draft = cached_strategy(demo_snapshot, strategy_input)
-            if saved_draft is not None:
-                st.session_state.opportunity_strategy = (strategy_input, saved_draft)
-    draft = None
+    stage(88, "Checking the cached strategy" if offline_baseline else "Preparing the decision and validating the strategy")
+    draft = _analyse_strategy(strategy_input, offline_baseline, analyse and reconciliation is not None)
+    if analyse and progress is not None and draft is None:
+        progress.empty()
+        progress = None
     entries = st.session_state.setdefault("pipeline_entries", {})
     for tab, (label, heading, description) in zip(tabs, TABS):
         if label == "Profile & Contradictions":
@@ -1248,7 +1244,7 @@ def main() -> None:
             if label not in {"Decision", "Sources", "Pipeline", "About / How it works"}:
                 _show_sources_link(label)
             if label == "Decision":
-                draft = _decision_tab(strategy_input, score, scope, pricing, win, risk, bool(overrides))
+                _decision_tab(strategy_input, draft, score, scope, pricing, win, risk, bool(overrides))
                 _show_sources_link(label)
                 if strategy_input is not None:
                     company_fact = _reported(profile.company, reconciliation)
@@ -1288,7 +1284,7 @@ def main() -> None:
                 if tab.open:
                     _show_about()
 
-    stage(100, "Demo ready · decision, client exports and sources available")
+    stage(100, "Demo ready" if demo_loading else "Analysis complete · decision, strategy and sources ready")
     st.caption(ACADEMIC_FOOTER)
 
 

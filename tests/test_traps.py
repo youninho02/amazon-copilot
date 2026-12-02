@@ -482,9 +482,18 @@ def test_beauty_email_thread_runs_the_whole_pipeline_after_renaming(monkeypatch,
     contents = (ROOT / "data" / "samples" / "opportunity3_beauty.txt").read_bytes()
     app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=45).run()
     app.file_uploader[0].set_value([(filename, contents, "text/plain")]).run()
-    next(button for button in app.button if button.label == "Extract profile").click().run()
-    next(button for button in app.button if button.label == "Reconcile evidence").click().run()
+    extraction.reset_mock()
+    reconcile.generate_structured.reset_mock()
+    strategy_model.reset_mock()
+    next(button for button in app.button if button.label == "Analyse opportunity").click().run()
     assert not app.exception, list(app.exception)
+    assert not {"Extract profile", "Reconcile evidence", "Generate decision and strategy"} & {button.label for button in app.button}
+    assert [(bar.proto.value, bar.proto.text) for bar in app.get("progress")] == [
+        (100, "Analysis complete · decision, strategy and sources ready")
+    ]
+    extraction.assert_called_once()
+    reconcile.generate_structured.assert_called_once()
+    strategy_model.assert_called_once()
     win_tab = next(tab for tab in app.tabs if tab.label == "Win Probability")
     profile_tab = next(tab for tab in app.tabs if tab.label == "Profile & Contradictions")
     assert any("Price is the cited primary reason" in warning.value for warning in win_tab.warning)
@@ -496,6 +505,5 @@ def test_beauty_email_thread_runs_the_whole_pipeline_after_renaming(monkeypatch,
 
     from test_demo import assert_required_outputs
 
-    next(button for button in app.button if button.label == "Generate decision and strategy").click().run()
     assert app.session_state.opportunity_strategy[1].verdict == "GO PARTIAL"
     assert_required_outputs(app)

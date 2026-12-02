@@ -9,7 +9,7 @@ Put the original challenge files in data/raw/ (do not commit them to a public re
 
 ## Run the app
 
-Use Python 3.11 and run `python -m pip install -r requirements.txt`, then `python -m streamlit run app.py` from the repository root. The two **Load demo** buttons use curated, source-cited snapshots under `data/cache/`. They work without the original source packs or a Gemini key. Deadline statuses are refreshed when you open a demo. Live analysis uses `GEMINI_API_KEY` and optional `GEMINI_MODEL` from the environment or `.streamlit/secrets.toml`. The default is `gemini-3.5-flash-lite`. If a rate limit persists after retrying, use either **Load demo** button to continue offline.
+Use Python 3.11 and run `python -m pip install -r requirements.txt`, then `python -m streamlit run app.py` from the repository root. Upload the files for one opportunity and select **Analyse opportunity** to run the full analysis. The two **Load demo** buttons use curated, source-cited snapshots under `data/cache/`. They work without the original source packs or a Gemini key. Deadline statuses are refreshed when you open a demo. Live analysis uses `GEMINI_API_KEY` and optional `GEMINI_MODEL` from the environment or `.streamlit/secrets.toml`. The default is `gemini-3.5-flash-lite`. If a rate limit persists after retrying, use either **Load demo** button to continue offline.
 
 ## Streamlit Community Cloud
 

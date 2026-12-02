@@ -89,7 +89,7 @@ def test_demo_buttons_complete_without_raw_packs_or_gemini(monkeypatch):
         assert any("Offline demo" in caption.value for caption in app.caption)
         assert app.session_state.opportunity_profile.company.value == name
         assert app.session_state.opportunity_strategy[1].executive_summary
-        assert not any(button.label in {"Extract profile", "Reconcile evidence", "Generate decision and strategy"} for button in app.button)
+        assert not any(button.label == "Analyse opportunity" for button in app.button)
         assert_required_outputs(app)
     assert len(app.session_state.pipeline_entries) == 2
     decision = next(tab for tab in app.tabs if tab.label == "Decision")
@@ -118,7 +118,7 @@ def test_rate_limited_upload_can_open_an_offline_snapshot(monkeypatch):
     monkeypatch.setattr("copilot.extract.generate_structured", generate)
     app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=45).run()
     app.file_uploader[0].set_value([("new-opportunity.txt", b"A new opportunity", "text/plain")]).run()
-    next(button for button in app.button if button.label == "Extract profile").click().run()
+    next(button for button in app.button if button.label == "Analyse opportunity").click().run()
     assert any("Load demo" in error.value for error in app.error)
     assert app.file_uploader[0].value[0].name == "new-opportunity.txt"
 

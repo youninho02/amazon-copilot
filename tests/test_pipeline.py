@@ -4,7 +4,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from copilot import pipeline
+from copilot import pipeline, reconcile, strategist
 from test_extract import _mock_model
 
 
@@ -60,11 +60,34 @@ def test_pipeline_keeps_multiple_uploads_and_restores_the_original_analysis(monk
 
     app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=45).run()
     extraction = _mock_model(monkeypatch)
+    empty_conflicts = reconcile.ContradictionPass(contradictions=[])
+    reconciliation = Mock(side_effect=[RuntimeError("Temporary failure"), empty_conflicts, empty_conflicts])
+    monkeypatch.setattr(reconcile, "generate_structured", reconciliation)
+    draft = strategist.Strategy.model_validate({
+        "verdict": "NURTURE", "lot": None, "recommended_scenario": None, "negotiation": [],
+        "reasons": [{"text": text, "evidence_ids": ["E1"]} for text in
+                    ("Confirm parcel volumes.", "Confirm the destination mix.", "Confirm parcel weights.")],
+        "executive_summary": [{"text": "Qualify the parcel mix.", "evidence_ids": ["E1"]}],
+        "risk_assessment": {"text": "The scope needs review.", "evidence_ids": ["E1"]},
+        "commercial_strategy": {"text": "Confirm the eligible scope.", "evidence_ids": ["E1"]},
+        "follow_ups": [{"action": "Confirm scope", "owner": "Business Development",
+                        "question": "Could you confirm the parcel mix?", "evidence_ids": ["E1"]}],
+        "client_email": {"subject": "Parcel information", "body": "Could you confirm the parcel mix?"},
+    })
+    strategy = Mock(return_value=draft)
+    monkeypatch.setattr(strategist, "generate_structured", strategy)
     files = [(f"{name}.txt", f"{name.capitalize()} opportunity notes.".encode(), "text/plain") for name in ("first", "second")]
-    for file in files:
+    for index, file in enumerate(files):
         app.file_uploader[0].set_value([file]).run()
-        next(button for button in app.button if button.label == "Extract profile").click().run()
+        next(button for button in app.button if button.label == "Analyse opportunity").click().run()
+        if index == 0:
+            assert any("Could not reconcile the evidence" in item.value for item in app.error)
+            assert app.session_state.opportunity_profile is not None
+            assert not app.get("progress")
+            strategy.assert_not_called()
+            next(button for button in app.button if button.label == "Analyse opportunity").click().run()
         assert not app.exception, list(app.exception)
+        assert app.session_state.opportunity_strategy[1].verdict == "NURTURE"
 
     app.session_state.workspace_tab = "Pipeline"
     app.run()
@@ -77,5 +100,6 @@ def test_pipeline_keeps_multiple_uploads_and_restores_the_original_analysis(monk
     app.file_uploader[0].set_value([files[0]]).run()
     assert not app.exception, list(app.exception)
     assert extraction.call_count == 2
+    assert reconciliation.call_count == 3 and strategy.call_count == 2
     assert app.session_state.opportunity_profile is not None
     assert len(app.session_state.pipeline_entries) == 2
