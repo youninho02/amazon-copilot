@@ -8,7 +8,9 @@ from copilot import strategist
 
 def _input(*, margin=.17):
     scope = {
-        "offer": {"lot": "Spanish Peninsula B2C home delivery"},
+        "offer": {"lot": "Spanish Peninsula B2C home delivery", "sources": [
+            {"document": "CONTEXT.md", "section": "Service", "quote": "Limits: max 15 kg, max 80x80x60 cm."},
+        ]},
         "serviceable": {"low": 2800, "high": 3150},
         "sources": [{"document": "Tender.txt", "section": "Scope", "quote": "Peninsula deliveries at 2,800 parcels per day."}],
     }
@@ -99,7 +101,8 @@ def test_rejects_service_promises_despite_other_qualifiers(claim):
 
 
 @pytest.mark.parametrize("claim", [
-    "We cannot serve France, Italy or Portugal.", "Lockers and returns are outside scope.",
+    "We cannot serve France, Italy or Portugal.", "Parcels over 15 kg are excluded.",
+    "France and Portugal cannot be served.", "Lockers and returns are outside scope.",
     "We offer Peninsula home delivery without PUDO.", "France would stay with a separate carrier.",
     "Could you confirm how returns should be handled?", "We serve the Peninsula, excluding France and Italy.",
     "We serve the Peninsula, but not France.", "France isn't supported.", "France is not a supported destination.",

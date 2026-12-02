@@ -1119,7 +1119,6 @@ def _show_about():
     st.caption(f"Gemini model · {configured_model()} · Code build · {_code_build()}")
 
 
-@st.cache_data(show_spinner=False)
 def _code_build():
     root = Path(__file__).resolve().parent
     digest = sha256()
