@@ -434,6 +434,7 @@ def test_beauty_email_thread_runs_the_whole_pipeline_after_renaming(monkeypatch,
     assert any("locker fallback" in question for question in scope["follow_ups"])
     quote = pricing.price_opportunity(scope, chunks)
     assert quote["tier"] == "1201-1500" and set(quote["scenarios"]) == {"aggressive", "balanced", "conservative"}
+    assert "dangerous-goods classification is unknown" in quote["export_hold"]
     assert {"Portugal", "Canary Islands"} <= {row["region"] for row in quote["rate_card"] if row["status"] == "not served"}
     assert any(row["band"] == "PUDO / lockers" and row["price_eur"] is None for row in quote["rate_card"])
 
@@ -467,7 +468,14 @@ def test_beauty_email_thread_runs_the_whole_pipeline_after_renaming(monkeypatch,
     client_text = "\n".join(shape.text for slide in presentation.slides for shape in slide.shapes if shape.has_text_frame)
     assert len(presentation.slides) == 11 and "Bruma & Sal Cosmetics" in client_text
     assert "Portugal, Canary Islands" in client_text and "second carrier" in client_text
-    assert deck.client_deck_pdf(slides).startswith(b"%PDF-")
+    assert "Confirm dangerous-goods classification before quoting." in client_text
+    assert "Indicative rate card" not in client_text and "€" not in client_text
+    import pdfplumber
+
+    with pdfplumber.open(BytesIO(deck.client_deck_pdf(slides))) as pdf:
+        pdf_text = "\n".join(page.extract_text() for page in pdf.pages)
+    assert "Confirm dangerous-goods classification before quoting." in pdf_text
+    assert "€" not in pdf_text
 
     from streamlit.testing.v1 import AppTest
 
@@ -482,6 +490,9 @@ def test_beauty_email_thread_runs_the_whole_pipeline_after_renaming(monkeypatch,
     assert any("Price is the cited primary reason" in warning.value for warning in win_tab.warning)
     assert any("Normal daily parcel volume" == item.value for item in profile_tab.text)
     assert any("aerosol" in str(quote) for table in profile_tab.dataframe for quote in table.value.get("Quote", []))
+    pricing_tab = next(tab for tab in app.tabs if tab.label == "Pricing")
+    assert any("dangerous-goods classification is unknown" in item.value for item in pricing_tab.warning)
+    assert not pricing_tab.get("download_button")
 
     from test_demo import assert_required_outputs
 

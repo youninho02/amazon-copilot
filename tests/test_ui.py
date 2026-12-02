@@ -1,8 +1,10 @@
+import csv
+from io import StringIO
 from pathlib import Path
 
 from streamlit.testing.v1 import AppTest
 
-from app import TABS, _range_text
+from app import TABS, _range_text, _rate_card_csv
 from copilot.ui import STAGES, architecture_diagram
 
 
@@ -20,6 +22,16 @@ def test_range_formatting_is_readable_without_changing_values():
     assert _range_text({"low": "12.5%", "high": "32.8%"}) == "12.5%–32.8%"
     assert _range_text({"low": 23.45, "high": 23.45}) == "23.45"
     assert _range_text(None, "€", decimals=0) == "Pending"
+
+
+def test_rate_card_csv_contains_only_offered_regions_including_add_ons():
+    rates = [{"Region": region, "Weight band": "0–1 kg", "Status": "served", "EUR per parcel": 1.41}
+             for region in ("Spanish Peninsula", "Balearic Islands", "Portugal", "All lanes")]
+    addons = [{"Weight band": "OTP", "Status": "add-on", "EUR per parcel": .35}]
+    exported = _rate_card_csv(rates, addons, ["Spanish Peninsula"])
+    rows = list(csv.DictReader(StringIO(exported.decode("utf-8-sig"))))
+    assert [row["Region"] for row in rows] == ["Spanish Peninsula", "Spanish Peninsula"]
+    assert [row["Weight band"] for row in rows] == ["0–1 kg", "OTP"]
 
 
 def test_empty_and_cleared_uploads_and_section_selector_are_safe():

@@ -57,6 +57,67 @@ def test_regenerates_unsupported_numbers_with_same_pipeline_json(monkeypatch):
     assert "8,000" not in requests[1][0]
 
 
+@pytest.mark.parametrize("claim", ["The shipment weighs 2,800 kg.", "We can also serve France."])
+def test_rejects_the_two_status_audit_probes(claim):
+    draft = _draft()
+    draft.reasons[0].text = claim
+    assert not strategist.validate_strategy(draft, _input())
+
+
+@pytest.mark.parametrize("claim", [
+    "We deliver to Portugal and Italy.", "Canary Islands, Ceuta and Melilla are covered.",
+    "Lockers and PUDO are included.", "We will handle returns.", "We accept B2B pallets.",
+    "We can handle packages over 15 kg.", "We offer delivery over 80x80x60 cm.",
+    "We can carry 20 kg parcels.", "Shipments of 80 x 80 x 61 cm are eligible.",
+    "We cannot deliver to Portugal, but we can serve France.",
+    "We cannot deliver to Portugal and can deliver to France.",
+    "We can serve not only the Peninsula but also France.",
+    "France is supported, even if Portugal is excluded.",
+    "We serve France without lockers.",
+    "We plan to serve France after we confirm eligibility.",
+])
+def test_rejects_service_promises_despite_other_qualifiers(claim):
+    draft = _draft()
+    draft.client_email.body = f"Hello,\n{claim}\nCould you confirm the parcel mix?"
+    assert not strategist.validate_strategy(draft, _input())
+
+
+@pytest.mark.parametrize("claim", [
+    "We cannot serve France, Italy or Portugal.", "Lockers and returns are outside scope.",
+    "We offer Peninsula home delivery without PUDO.", "France would stay with a separate carrier.",
+    "Could you confirm how returns should be handled?", "We serve the Peninsula, excluding France and Italy.",
+    "We serve the Peninsula, but not France.", "France isn't supported.", "France is not a supported destination.",
+])
+def test_accepts_explicit_exclusions_and_non_offer_discussion(claim):
+    draft = _draft()
+    draft.reasons[1].text = claim
+    assert strategist.validate_strategy(draft, _input())
+
+
+def test_number_keeps_its_entity_and_source_even_with_the_same_unit():
+    inputs = _input()
+    inputs["evidence"]["E1"]["quote"] += " France is 18% of volume, and Italy is 5% of volume."
+    draft = _draft()
+    draft.reasons[1].text = "France accounts for 18% of volume."
+    assert strategist.validate_strategy(draft, inputs)
+    draft.reasons[1].text = "Italy accounts for 18% of volume."
+    assert not strategist.validate_strategy(draft, inputs)
+    draft.executive_summary[1].text = "The contribution margin starts at 58%."
+    draft.reasons[1].text = "France accounts for 18% of volume."
+    assert not strategist.validate_strategy(draft, inputs)
+
+
+def test_price_preserves_its_basis_and_daily_volume_preserves_its_period():
+    draft = _draft()
+    draft.negotiation[0].walk_away.text = "Walk away below €1.350 per parcel."
+    assert strategist.validate_strategy(draft, _input())
+    draft.negotiation[0].walk_away.text = "Walk away below €1.350 per kg."
+    assert not strategist.validate_strategy(draft, _input())
+    draft = _draft()
+    draft.reasons[0].text = "The documented lane covers 2,800 parcels per week."
+    assert not strategist.validate_strategy(draft, _input())
+
+
 @pytest.mark.parametrize("text", ["58.5%", "3.8k", "nine hundred", "2800%", "2,801", "2 801", "-2800", "2026-03-11", ".9", "½"])
 def test_rejects_unsupported_numeric_claims_in_nested_negotiation_text(monkeypatch, text):
     draft = _draft()

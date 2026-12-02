@@ -525,12 +525,14 @@ def _show_feasibility(scope) -> None:
             st.dataframe(scope["sources"], hide_index=True)
 
 
-def _rate_card_csv(client_rates, add_ons):
+def _rate_card_csv(client_rates, add_ons, offered_regions):
     output = StringIO(newline="")
     columns = ["Region", "Weight band", "Status", "EUR per parcel", "Reason"]
     writer = csv.DictWriter(output, fieldnames=columns)
     writer.writeheader()
-    for row in [*client_rates, *add_ons]:
+    rows = [row for row in client_rates if row["Region"] in offered_regions]
+    rows += [{**row, "Region": region} for region in offered_regions for row in add_ons]
+    for row in rows:
         writer.writerow({
             key: "'" + value if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")) else value
             for key, value in row.items()
@@ -630,12 +632,15 @@ def _show_opportunity_pricing(report, scope) -> None:
         st.dataframe(report["add_ons"], hide_index=True,
                      column_config={"price_eur": st.column_config.NumberColumn("EUR per parcel", format="€%.2f")})
         st.caption("ASSUMPTION · Premium charges pass through at cost. Confirm with Finance.")
-        if report["tier"] is not None:
+        offered_regions = scope["offer"]["regions"]
+        if hold := report.get("export_hold"):
+            st.warning(hold)
+        elif report["tier"] is not None and any(row["Region"] in offered_regions and row["Status"] == "served" for row in client_rates):
             add_ons = [{
-                "Region": "Served lanes", "Weight band": addon["service"], "Status": "add-on",
+                "Weight band": addon["service"], "Status": "add-on",
                 "EUR per parcel": addon["price_eur"], "Reason": ACADEMIC_FOOTER,
             } for addon in report["add_ons"]]
-            st.download_button("Download draft rate card CSV", data=_rate_card_csv(client_rates, add_ons),
+            st.download_button("Download draft rate card CSV", data=_rate_card_csv(client_rates, add_ons, offered_regions),
                                file_name="academic-draft-rate-card.csv", mime="text/csv")
     _show_fx_sensitivity()
 
@@ -998,7 +1003,10 @@ def _show_client_deck(profile, scope, pricing, reconciliation, checks):
     if profile is None:
         st.info("Extract the opportunity profile to prepare the client proposal.")
         return
-    st.caption("The proposal reflects the current scope and available pricing. Review it before sharing.")
+    if hold := pricing.get("export_hold"):
+        st.warning(hold + " Proposal downloads omit prices.")
+    else:
+        st.caption("The proposal reflects the current scope and available pricing. Review it before sharing.")
     slides = proposal_slides(profile=profile, scope=scope, pricing=pricing, reconciliation=reconciliation, checks=checks)
     pptx, pdf = _client_deck_downloads(slides)
     powerpoint, printable = st.columns(2)

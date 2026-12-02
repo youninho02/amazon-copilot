@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from copilot.audit import accepted_traps, source_trap_flags
+from copilot.audit import accepted_traps, dangerous_goods_export_hold, source_trap_flags
 from copilot.ingest import ingest_file
 
 
@@ -29,3 +29,22 @@ def test_source_flags_match_demo_evidence_even_after_renaming(filename, expected
         ) for item in matched
     )
     assert not source_trap_flags(ingest_file("other.txt", b"Generic account notes."))
+
+
+def test_export_hold_requires_applicable_classification_for_all_flagged_goods():
+    def note(day, text):
+        return {"doc": "Product review.txt", "section": day, "date_if_any": day, "text": text}
+
+    inquiry = note("2026-11-18", "Some orders contain aerosol cosmetics. There are also lithium batteries.")
+    assert "classification is unknown" in dangerous_goods_export_hold([inquiry])
+    clearance = note("2026-11-19", "All aerosols are confirmed as Category 1.")
+    assert dangerous_goods_export_hold([inquiry, clearance])
+    full_clearance = note("2026-11-20", "All offered SKUs have been classified as non-dangerous goods.")
+    assert dangerous_goods_export_hold([inquiry, clearance, full_clearance]) is None
+    hypothetical = note("2026-11-20", "All offered SKUs are Category 1?")
+    assert dangerous_goods_export_hold([inquiry, hypothetical])
+    forbidden = note("2026-11-20", "The lithium batteries are classified as Category 2.")
+    assert "Category 2" in dangerous_goods_export_hold([inquiry, forbidden])
+    newer_question = note("2026-11-21", "Some of the aerosols remain unclassified.")
+    assert dangerous_goods_export_hold([inquiry, full_clearance, newer_question])
+    assert dangerous_goods_export_hold([note("2026-11-18", "The pilot includes shirts and trousers.")]) is None

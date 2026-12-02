@@ -261,6 +261,12 @@ def _response(categories, sources):
 
 
 def _pricing(scope, pricing):
+    if pricing.get("export_hold"):
+        slide = _page("Pricing pending classification", "Rates will follow once the offered parcel mix is confirmed.")
+        slide.text("Confirm dangerous-goods classification before quoting.", .76, 2.60, 11.75, .90, 29, NAVY, True)
+        slide.text("Share the transport classification and confirm which products will be included in the proposed parcel mix.",
+                   .76, 3.88, 11.75, 1.0, 22, SLATE)
+        return slide
     slide = _page("Pricing for eligible parcels", "Per-parcel rates for home delivery.", [
         "PL_Industry_Challenge.xlsx / Pricing Workbook",
         "CONTEXT.md / Pricing (Pricing Workbook)",
@@ -334,7 +340,9 @@ def _next_steps(scope, pricing, categories, checks):
     ]
     if "Slow claims" in categories:
         rows[2] = ("Pilot", "Name an integration owner and agree how to track claims from submission to credit.")
-    if not pricing.get("scenarios"):
+    if pricing.get("export_hold"):
+        rows.insert(2, ("Classification", "Confirm transport classification for the products in the proposed parcel mix."))
+    elif not pricing.get("scenarios"):
         rows.insert(2, ("Rates", "Agree the measurable shipment mix for the indicative rate card."))
     if checks is not None and any(item.kind == "deadline" and item.status == "passed" for item in checks.date_findings):
         rows.insert(0, ("Timing", "Confirm the opportunity is still open and share the current timetable."))

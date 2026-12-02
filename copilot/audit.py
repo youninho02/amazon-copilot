@@ -9,6 +9,20 @@ from copilot.ingest import Chunk, parse_source_date
 
 _LOG = Path(__file__).resolve().parents[1] / "TRAP_LOG.md"
 _HEADING = "## Accepted independent audit findings"
+_DANGEROUS_PRODUCTS = {
+    "aerosols": r"\baerosols?\b",
+    "batteries": r"\b(?:lithium(?:[ -]ion)?|batter(?:y|ies)|smartphones?|smartwatches?|laptops?)\b",
+    "other": r"\b(?:dangerous[ -]goods|hazmat|hazardous materials?|flammable liquids?|DG classification)\b",
+}
+_CLASSIFIED_SAFE = re.compile(
+    r"\b(?:are|is|were|was|have been|has been)\s+(?:confirmed\s+(?:as\s+)?|classified\s+as\s+|"
+    r"verified\s+(?:as\s+)?)*(?:non[ -]dangerous(?: goods)?|not dangerous goods|(?:dangerous goods )?category\s*1)\b", re.I,
+)
+_CLASSIFICATION_PENDING = re.compile(r"\b(?:unknown|unclassified|unconfirmed|pending|awaiting|may|might|could|"
+                                     r"unsure|not sure|not yet|if|whether|subject to|some|only some|selected)\b", re.I)
+_OFFERED_PRODUCTS = re.compile(r"\ball (?:offered|in.scope|quoted) (?:skus?|products?|parcels?)\b", re.I)
+_PROHIBITED_CLASS = re.compile(r"\bcategory\s*2\b", re.I)
+_PRODUCT_PATTERNS = {name: re.compile(pattern, re.I) for name, pattern in _DANGEROUS_PRODUCTS.items()}
 _SOURCE_TRIGGERS = {
     21: r"pick[s-]*up of parcels from .*fulfil[l]?ment cent(?:res|ers)|packages\s*/\s*cube",
     23: r"baseline\s*\(Q1\s*[-–]\s*Q3 average\)",
@@ -23,7 +37,7 @@ _SOURCE_TRIGGERS = {
     32: r"over the next 24 months|minimum 12 months from contract commencement",
     33: r"completed pricing template|proposed contractual penalties",
     34: r"click\s*&\s*collect[^\n]*out of scope",
-    35: r"smartphones.{0,80}(?:mobile accessories|laptops)|dangerous goods category 2|\baerosols?\b",
+    35: "|".join(_DANGEROUS_PRODUCTS.values()),
     36: r"recipient disputes and insufficient proof of delivery",
     37: r"\b\d{1,2}:\d{2}\s+CET\b",
     38: r"weekend[^\n]*(?:sales|demand|orders)\s+(?:spike|peak|surge)|(?:sales|demand|orders)\s+(?:spike|peak|surge)[^\n]*weekend",
@@ -106,3 +120,43 @@ def source_trap_flags(chunks: list[Chunk]) -> list[SourceTrapFlag]:
                 matches.append(SourceTrapFlag(trap, chunk["doc"], chunk["section"], update[0]))
                 break
     return matches
+
+
+def dangerous_goods_export_hold(chunks: list[Chunk]) -> str | None:
+    """Hold export when flagged goods lack an explicit, applicable classification."""
+    latest_mention = {}
+    latest_clearance = {}
+    unresolved = {}
+    universal_clearance = None
+    restricted = False
+    for chunk in chunks:
+        date = chunk["date_if_any"] or ""
+        for clause in re.split(r"[;\n]|(?<=[?!.])(?=\s|$)", chunk["text"]):
+            safe = _CLASSIFIED_SAFE.search(clause)
+            pending = _CLASSIFICATION_PENDING.search(clause) or "?" in clause
+            # A bare mention of dangerous goods in "non-dangerous goods" is a classification,
+            # not evidence that the prospect ships a separate undeclared product group.
+            text = clause[:safe.start()] + clause[safe.end():] if safe else clause
+            names = [name for name, pattern in _PRODUCT_PATTERNS.items() if pattern.search(text)]
+            prohibited = _PROHIBITED_CLASS.search(clause)
+            if prohibited and not pending and (names and ("other" not in names or len(names) > 1)
+                                               or _OFFERED_PRODUCTS.search(clause)):
+                # The current volume model has no SKU exclusions. Require confirmation
+                # for the offered parcel mix before exporting any of its prices.
+                restricted = True
+            for name in names:
+                latest_mention[name] = max(date, latest_mention.get(name, ""))
+                if pending:
+                    unresolved[name] = max(date, unresolved.get(name, ""))
+            if safe and not pending and not prohibited:
+                for name in names:
+                    latest_clearance[name] = max(date, latest_clearance.get(name, ""))
+                if _OFFERED_PRODUCTS.search(clause):
+                    universal_clearance = max(date, universal_clearance or "")
+    if restricted:
+        return "Pricing export is on hold. Confirm that Category 2 goods are excluded from the quoted parcel mix."
+    for name, date in latest_mention.items():
+        clearance = max((item for item in (latest_clearance.get(name), universal_clearance) if item is not None), default=None)
+        if clearance is None or clearance < date or (name in unresolved and clearance <= unresolved[name]):
+            return "Pricing export is on hold while dangerous-goods classification is unknown. Confirm the classification of the affected SKUs before quoting."
+    return None

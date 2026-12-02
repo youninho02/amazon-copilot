@@ -14,6 +14,7 @@ Read PRD.md, CONTEXT.md, TRAP_LOG.md and DECK_SUMMARY.md before changing anythin
 8. Nothing is hard-coded to Tecnomania or Pink Papaya. The same pipeline must run on any new opportunity file.
 9. Keep `tests/` green. Add a test for each trap in TRAP_LOG.md before fixing behaviour.
 10. Never use `lost_reason` or `margin` as win-model inputs (known only after the outcome).
+11. After every step where all tests pass, automatically commit that step's changes with a short, descriptive Git message.
 
 ## Stack
 Python 3.11, Streamlit, OpenAI API with structured JSON outputs, pandas, python-docx / python-pptx / openpyxl for parsing, python-pptx for the client deck. Secrets in `.streamlit/secrets.toml`, never in git.

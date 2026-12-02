@@ -5,6 +5,7 @@ import re
 from decimal import Decimal, ROUND_CEILING
 from pathlib import Path
 
+from copilot.audit import dangerous_goods_export_hold
 from copilot.feasibility import MAX_KG, weight_bands_in_text
 
 DATA = Path(__file__).resolve().parents[1] / "data" / "cost_table.csv"
@@ -180,7 +181,10 @@ _RATIONALE = {
 
 def price_opportunity(scope, chunks=(), *, fx=WORKBOOK_FX):
     """Keep quote eligibility separate from internal base-case economics."""
+    chunks = list(chunks)
     report = _price_scope(scope, chunks, fx)
+    if hold := dangerous_goods_export_hold(chunks):
+        report["export_hold"] = hold
     base = scope.get("base_case", {})
     daily = base.get("serviceable")
     indicative = not report["scenarios"]

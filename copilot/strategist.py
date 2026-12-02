@@ -10,6 +10,7 @@ from pydantic import BaseModel
 
 from copilot.assumptions import BD_SOURCE
 from copilot.extract import StrictModel
+from copilot.feasibility import MAX_DIMENSIONS_CM, MAX_KG
 from copilot.llm import generate_structured
 from copilot.pricing import GUARDRAILS
 
@@ -118,6 +119,82 @@ _INTERNAL_EMAIL = re.compile(
     r"\b(?:margins?|guardrails?|win (?:estimate|probability)|model odds|risk score|opportunity score|"
     r"walk[ -]away|internal (?:costs?|pricing)|VP approval|credit check|comparable deals)\b", re.I,
 )
+_PLACES = (
+    r"france|italy|italia|portugal|canar(?:y(?:\s+islands)?|ies|ias)|ceuta|melilla"
+)
+_REGION = re.compile(rf"\b(?:{_PLACES}|spanish peninsula|peninsula|mainland spain|balearic islands|spain)\b", re.I)
+_RESTRICTED = re.compile(
+    rf"\b(?:{_PLACES}|pudo|pickup[ -]points?|(?:parcel\s+)?lockers?|returns|return\s+(?:service|parcels|shipments)|"
+    r"(?:b2b\s+)?pallet(?:s|i[sz]ed(?:\s+(?:b2b|deliveries|shipments))?))\b", re.I,
+)
+_WEIGHT = re.compile(r"(?P<amount>\d+(?:[.,]\d+)*)\s*(?P<unit>kg|kilograms?|g|grams?|lbs?|pounds?)\b", re.I)
+_DIMENSIONS = re.compile(r"(\d+(?:[.,]\d+)?)\s*[x×]\s*(\d+(?:[.,]\d+)?)\s*[x×]\s*(\d+(?:[.,]\d+)?)\s*(cm|mm|m)?\b", re.I)
+_OVER_LIMIT = re.compile(r"(?:\b(?:over|above|more than|heavier than|larger than|exceeding)\s+|>\s*)$", re.I)
+_CLAUSE_BREAK = re.compile(
+    r"[;\n!?]|\.(?=\s|$)|\b(?:but|however|whereas|even if)\b|"
+    r"\band\s+(?=(?:(?:we|amazon(?: shipping)?|it|they)\s+)?(?:can|will|could|would|do(?:es)?|"
+    r"serve|deliver|ship|accept|support|offer|cover|handle|include)\b)", re.I,
+)
+_EXCLUSION = re.compile(
+    r"\b(?:cannot|can['’]t|won['’]t|must not|will (?:not|never)|do(?:es)? not|don['’]t|doesn['’]t)\s+"
+    r"(?:\w+\s+){0,2}(?:serve|deliver|ship|accept|support|offer|cover|handle|include|carry)\w*\b|"
+    r"\b(?:no\s+(?!longer\b)|without|exclud(?:e[sd]?|ing)|out(?:side)? (?:of )?(?:the )?(?:service |delivery |offered )?scope|"
+    r"(?:not|isn['’]t|aren['’]t)\s+(?:(?:an?|the)\s+)?(?:served|covered|supported|included|offered|eligible|available|accept(?:ed)?|promise[d]?|in (?:the )?scope)|"
+    r"unsupported|ineligible|except(?: for)?)\b|\bnot\s+(?=" + _RESTRICTED.pattern + r")", re.I,
+)
+_FORWARD_EXCLUSION = re.compile(r"^(?:no|not\s*$|without|excluding|exclude|except)\b", re.I)
+_OFFER = re.compile(
+    r"\b(?:we|amazon(?: shipping)?|our (?:service|offer|lot))\s+(?:(?:can|could|will|would|also|now|may|might|should)\s+)*"
+    r"(?:(?:plans?|aims?|expects?|intends?|commits?|(?:is|are) (?:ready|able))\s+to\s+)?"
+    r"(?:serve|deliver|ship|accept|support|offer|cover|handle|include|carry|collect|provide)\w*\b|"
+    r"\b(?:is|are|be)\s+(?:(?:also|now)\s+)?(?:served|covered|supported|included|offered|eligible|available|accepted|"
+    r"in (?:the )?scope|part of (?:the|our) (?:offer|service|lot))\b", re.I,
+)
+_POSITION = re.compile(
+    r"\b(?:separate|other|another|existing|current|alternative|third.party) carrier\b|"
+    r"\b(?:client|customer|buyer)\s+(?:asks?|requested?|requires?|needs?|wants?)\b|"
+    r"\b(?:represents?|accounts? for|share of|uses? currently)\b|"
+    r"\b(?:confirm|verify|clarify|review|validate|document|assess|ask about)\b|"
+    r"\b(?:how|who|which carrier|whether)\b.{0,65}\b(?:handled|currently|stay|handled by)\b", re.I,
+)
+
+
+def _oversize_matches(clause):
+    dimensions = list(_DIMENSIONS.finditer(clause))
+    for match in dimensions:
+        factor = {"cm": 1, "mm": .1, "m": 100}[match[4].lower() if match[4] else "cm"]
+        sizes = sorted((float(match[i].replace(",", ".")) * factor for i in (1, 2, 3)), reverse=True)
+        if any(size > limit for size, limit in zip(sizes, MAX_DIMENSIONS_CM)) or (
+            sizes == list(MAX_DIMENSIONS_CM) and _OVER_LIMIT.search(clause[:match.start()])
+        ):
+            yield match
+    for match in _WEIGHT.finditer(clause):
+        amount = float(_normal_decimal(match["amount"]))
+        if match["unit"].lower() in ("g", "gram", "grams"):
+            amount /= 1000
+        elif match["unit"].lower() in ("lb", "lbs", "pound", "pounds"):
+            amount *= .45359237
+        if amount > MAX_KG or (amount == MAX_KG and _OVER_LIMIT.search(clause[:match.start()])):
+            yield match
+
+
+def _claims_excluded_service(text):
+    for clause in _CLAUSE_BREAK.split(text):
+        exclusions = list(_EXCLUSION.finditer(clause))
+        offers = [match for match in _OFFER.finditer(clause)
+                  if not any(marker.start() <= match.start() < marker.end() for marker in exclusions)]
+        for item in [*_RESTRICTED.finditer(clause), *_oversize_matches(clause)]:
+            statements = [*offers, *(mark for mark in exclusions
+                                      if mark.start() < item.start() or not _FORWARD_EXCLUSION.match(mark[0]))]
+            if statements:
+                # Attribute an exclusion or offer to its own destination or service.
+                closest = min(statements, key=lambda mark: max(mark.start() - item.end(), item.start() - mark.end(), 0))
+                if closest in exclusions:
+                    continue
+                return True
+            if not _POSITION.search(clause):
+                return True
+    return False
 
 
 def _leaves(value):
@@ -152,22 +229,165 @@ def _numeric_tokens(value):
     if isinstance(value, (int, float)):
         yield Decimal(str(value)), ""
         return
-    text = unicodedata.normalize("NFKC", value)
-    text = "".join(str(unicodedata.digit(char)) if char.isdigit() else char for char in text)
-    for token in _NUMBER.finditer(text):
-        if token["date"]:
-            yield token["date"], "date"
-            continue
-        if token["fraction"]:
-            yield token["fraction"].replace("⁄", "/"), "fraction"
-            continue
-        unit = (token["unit"] or token["word_unit"] or "").strip().casefold()
-        if re.fullmatch(_PERCENT, unit):
-            unit = "%"
-        if token["digits"]:
-            yield _normal_decimal(token["digits"].casefold()), unit
-        else:
-            yield token["words"].casefold().replace("-", " "), unit
+    for token in _NUMBER.finditer(_normalize_numbers(value)):
+        yield _number_value(token)
+
+
+def _normalize_numbers(text):
+    text = unicodedata.normalize("NFKC", text)
+    return "".join(str(unicodedata.digit(char)) if char.isdigit() else char for char in text)
+
+
+def _number_value(token):
+    if token["date"]:
+        return token["date"], "date"
+    if token["fraction"]:
+        return token["fraction"].replace("⁄", "/"), "fraction"
+    unit = (token["unit"] or token["word_unit"] or "").strip().casefold()
+    if re.fullmatch(_PERCENT, unit):
+        unit = "%"
+    if token["digits"]:
+        return _normal_decimal(token["digits"].casefold()), unit
+    return token["words"].casefold().replace("-", " "), unit
+
+
+_MEASURES = (
+    ("parcels", r"parcels?|packages?|shipments?"), ("orders", r"orders?"),
+    ("kg", r"kg|kilograms?"), ("g", r"g|grams?"),
+    ("cm", r"cm|centimet(?:er|re)s?"), ("mm", r"mm|millimet(?:er|re)s?"),
+    ("days", r"(?:calendar\s+|business\s+|working\s+)?days?"), ("weeks", r"weeks?"),
+    ("months", r"months?"), ("years", r"years?"), ("attempts", r"attempts?"),
+    ("euros", r"eur|euros?"), ("dollars", r"usd|dollars?"),
+)
+_MEASURE = re.compile(r"^\s*(" + "|".join(pattern for _, pattern in _MEASURES) + r")\b", re.I)
+_PERIOD = re.compile(r"^\s*(?:(?:/\s*|per\s+|a\s+|each\s+)(day|week|month|year)|daily\b|annually\b)", re.I)
+_ENTITIES = (
+    ("win", r"win (?:estimate|probability|chance|odds|rate)|chance of win(?:ning)?"),
+    ("opportunity_score", r"opportunity score"), ("risk_score", r"risk (?:score|points)"),
+    ("target_margin", r"(?:target|planned) (?:contribution )?margin"),
+    ("actual_margin", r"(?:actual|real) (?:contribution )?margin"),
+    ("margin", r"(?:contribution |balanced )?margins?"),
+    ("floor", r"walk[ -]away|minimum (?:price|rate)|price floor|rate floor"),
+    ("monthly_revenue", r"monthly revenues?"), ("daily_revenue", r"daily revenues?"),
+    ("revenue", r"(?:annual )?revenues?"), ("contribution", r"(?:annual )?contribution(?!\s+margin)"),
+    ("contract_value", r"(?:total )?contract value"), ("cost", r"(?:blended |unit )?costs?"),
+    ("price", r"(?:indicative |unit )?prices?|(?:per.parcel |quoted )?rates?|quotes?"),
+    ("premium", r"(?:incumbent |price )?premiums?"),
+    ("geographic_fit", r"(?:geographic|geographical|geography|coverage) fit|covered (?:destination )?share"),
+    ("serviceable", r"serviceable|eligible|covered"), ("declared", r"declared|requested|headline|forecast"),
+    ("returns", r"returns?|reverse flow"), ("payment", r"payment|net"),
+    ("claims", r"claims? (?:approval|resolution|settlement)|resolution of claims"),
+    ("contract", r"contract (?:length|term|duration)|contract"),
+    ("weight", r"weighs?|weight"), ("dimensions", r"dimensions?|size limit"),
+    ("peak", r"peak|baseline multiplier"), ("delivery_accuracy", r"delivery accuracy"),
+)
+_ENTITY = re.compile("|".join(rf"(?P<{name}>\b(?:{pattern})\b)" for name, pattern in _ENTITIES), re.I)
+_SCENARIO = re.compile(r"\b(?:balanced|aggressive|conservative)\b", re.I)
+_CURRENCY = re.compile(r"(?:€|\bEUR|\$|\bUSD|\bGBP|£)\s*$", re.I)
+_CURRENCY_BASIS = re.compile(r"^\s*(?:/|per\s+)(kg|parcels?|packages?|shipments?|orders?|day|month|year)\b", re.I)
+_LIMIT = re.compile(r"\b(?:up to|at most|limit(?: is| of)?|max(?:imum)?(?: of)?)\s*$", re.I)
+
+
+def _nearest_label(pattern, text, start, end):
+    matches = list(pattern.finditer(text))
+    if matches:
+        return min(matches, key=lambda match: max(match.start() - end, start - match.end(), 0))
+    return None
+
+
+def _quantity_mentions(text):
+    for clause in _CLAUSE_BREAK.split(_normalize_numbers(text)):
+        # Commas between words separate list entries. Thousands separators stay inside numbers.
+        for part in re.split(r",(?!\d)|\band\s+(?=(?:the\s+)?(?:" + _PLACES + r")\b)", clause, flags=re.I):
+            part = part.strip().casefold()
+            dimensions = list(_DIMENSIONS.finditer(part))
+            for match in dimensions:
+                sizes = tuple(sorted(_normal_decimal(match[i].replace(",", ".")) for i in (1, 2, 3)))
+                prefix = part[:match.start()]
+                entity = "dimension_limit" if _LIMIT.search(prefix) or _OVER_LIMIT.search(prefix) or re.match(r"^limits?\b", part) else "dimensions"
+                yield sizes, match[4] or "cm", entity, None, None, part
+            for token in _NUMBER.finditer(part):
+                value, unit = _number_value(token)
+                start, end = token.span()
+                if any(match.start() <= start < match.end() for match in dimensions):
+                    continue
+                suffix = part[end:]
+                if measure := _MEASURE.match(suffix):
+                    unit = next(label for label, pattern in _MEASURES if re.fullmatch(pattern, measure[1], re.I))
+                    suffix = suffix[measure.end():]
+                    if unit in {"parcels", "orders"} and (period := _PERIOD.match(suffix)):
+                        unit += "/" + (period[1] or ("day" if "daily" in period[0] else "year"))
+                if currency := _CURRENCY.search(part[:start]):
+                    unit = {"€": "euros", "eur": "euros", "$": "dollars", "usd": "dollars", "£": "pounds", "gbp": "pounds"}[currency[0].strip()]
+                label = _nearest_label(_ENTITY, part, start, end)
+                entity = label.lastgroup if label else None
+                if unit in {"euros", "dollars", "pounds"}:
+                    if basis := _CURRENCY_BASIS.match(suffix):
+                        name = basis[1].removesuffix("s")
+                        unit += "/" + ("parcel" if name in {"package", "shipment"} else name)
+                    elif entity in {"price", "floor", "cost"}:
+                        unit += "/parcel"
+                region = _nearest_label(_REGION, part, start, end)
+                region_name = region[0] if region else None
+                if region_name in {"spanish peninsula", "mainland spain"}:
+                    region_name = "peninsula"
+                if unit == "%" and region and entity in {None, "declared", "serviceable"}:
+                    entity = "geographic_share"
+                if unit.startswith(("parcels", "orders")) and entity not in {"serviceable", "declared", "returns"}:
+                    entity = "parcel_volume" if unit.startswith("parcels") else "order_volume"
+                if unit in {"kg", "g", "cm", "mm"} and entity is None:
+                    entity = "weight" if unit in {"kg", "g"} else "dimensions"
+                if unit in {"kg", "g"} and (_LIMIT.search(part[:start]) or _OVER_LIMIT.search(part[:start])):
+                    entity = "weight_limit"
+                scenario = _nearest_label(_SCENARIO, part, start, end)
+                yield value, unit, entity, region_name, scenario[0] if scenario else None, part
+
+
+def _computed_quantities(payload):
+    """Label numerical outputs whose entities and units are defined by the calculators."""
+    def values(value):
+        return value.values() if isinstance(value, dict) else () if value is None else (value,)
+
+    scope, pricing, win = (payload[key] for key in ("feasibility", "pricing", "win"))
+    for key, label in (("declared", "declared volume"), ("serviceable", "serviceable volume"), ("separate_returns", "returns")):
+        for value in [*values(scope.get(key)), *values(scope.get("base_case", {}).get(key))]:
+            yield f"{label} {value} parcels per day"
+    for value in [*values(scope.get("geo_fit")), *values(scope.get("base_case", {}).get("geo_fit"))]:
+        yield f"Geographic fit {value:.1%}"
+    for value in [*values(win.get("probability")), *values(win.get("base_probability"))]:
+        yield f"Win probability {value:.1%}"
+    for name in ("opportunity_score", "risk"):
+        section = payload[name]
+        for value in [*values(section.get("score")), *values(section.get("base_score"))]:
+            yield f"{name.replace('_', ' ')}{' score' if name == 'risk' else ''} {value}"
+    if pricing.get("walk_away_eur") is not None:
+        yield f"Walk away below €{pricing['walk_away_eur']}"
+    for report in (pricing, pricing.get("base_case", {})):
+        if (cost := report.get("cost")) and cost.get("cost_blended") is not None:
+            yield f"Blended cost €{cost['cost_blended']:.3f}"
+        for name, scenario in report.get("scenarios", {}).items():
+            for field, label in (("price_eur", "price"), ("annual_revenue_eur", "annual revenue"),
+                                 ("base_annual_revenue_eur", "annual revenue"), ("annual_contribution_eur", "annual contribution"),
+                                 ("contract_value_eur", "contract value")):
+                for value in values(scenario.get(field)):
+                    yield f"{name} {label} €{value}"
+            for field in ("target_margin", "actual_margin"):
+                if scenario.get(field) is not None:
+                    yield f"{name} {field.replace('_', ' ')} {scenario[field]:.1%}"
+
+
+def _grounded_numbers(text, sources):
+    for value, unit, entity, region, scenario, part in _quantity_mentions(text):
+        if not any(
+            value == actual and unit == actual_unit and (part == original or (
+                (entity is not None and (entity == actual_entity or
+                 entity == "parcel_volume" and actual_entity in {"declared", "serviceable"} or
+                 entity == "margin" and actual_entity in {"target_margin", "actual_margin"}) or unit == "date")
+                and (region is None or region == actual_region) and (scenario is None or scenario == actual_scenario)
+            )) for actual, actual_unit, actual_entity, actual_region, actual_scenario, original in sources
+        ):
+            return False
+    return True
 
 
 def _citations(value):
@@ -253,16 +473,37 @@ def _validation_issues(draft, payload, allowed_numbers, client_numbers):
 
     email = draft.client_email
     email_text = f"{email.subject}\n{email.body}"
+    follow_up_text = [(text, step.evidence_ids) for step in draft.follow_ups for text in (step.action, step.owner, step.question)]
+    narrative = [(claim.text, claim.evidence_ids) for claim in claims] + follow_up_text
+    if any(_claims_excluded_service(text) for text in [*(text for text, _ in narrative), email_text, draft.lot or ""]):
+        yield "unsupported service claims"
+
+    policy_quotes = [quote for _, _, quote in _citations(payload["feasibility"]["offer"])]
+    computed = [quantity for text in [*_computed_quantities(payload), *policy_quotes] for quantity in _quantity_mentions(text)]
+    for text, evidence_ids in narrative:
+        cited = [quantity for key in evidence_ids if key in payload["evidence"]
+                 for quantity in _quantity_mentions(payload["evidence"][key]["quote"])]
+        if not _grounded_numbers(text, [*cited, *computed]):
+            yield "numbers must keep their source units and entities"
+            break
+
     if not email.subject.strip() or len(email.subject.splitlines()) != 1 or "?" not in email.body or _INTERNAL_EMAIL.search(email_text):
         yield "client email requires a subject and client questions without internal analysis"
     if set(_numeric_tokens(email_text)) - client_numbers:
         yield "client email numbers must come from client evidence or the service policy"
+    elif not _grounded_numbers(email_text, [quantity for quote in _client_quotes(payload) for quantity in _quantity_mentions(quote)]):
+        yield "client email numbers must keep their source units and entities"
+
+
+def _client_quotes(payload):
+    sources = (payload["profile"], payload["reconciliation"], payload["feasibility"]["offer"])
+    return [quote for doc, _, quote in _citations(sources) if doc != BD_SOURCE]
 
 
 def _validation_numbers(payload):
     allowed_numbers = {number for value in _leaves(payload) for number in _numeric_tokens(value)}
-    client_sources = (payload["profile"], payload["reconciliation"], payload["feasibility"]["offer"])
-    client_numbers = {number for doc, _, quote in _citations(client_sources) if doc != BD_SOURCE for number in _numeric_tokens(quote)}
+    allowed_numbers.update(number for text in _computed_quantities(payload) for number in _numeric_tokens(text))
+    client_numbers = {number for quote in _client_quotes(payload) for number in _numeric_tokens(quote)}
     return allowed_numbers, client_numbers
 
 
