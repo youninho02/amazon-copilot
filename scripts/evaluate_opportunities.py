@@ -21,7 +21,7 @@ from copilot.reconcile import reconcile_profile
 from copilot.risk import assess_risk
 from copilot.scoring import historical_revenue_reference, opportunity_score
 from copilot.sources import build_sources
-from copilot.strategist import StrategyValidationError, build_strategy_input, generate_strategy
+from copilot.strategist import StrategyValidationError, build_strategy_input, resolve_strategy
 from copilot.win_model import assess_win
 
 
@@ -36,7 +36,7 @@ CASES = (
 )
 
 
-def assess_result(case, profile, scope, pricing, win, draft, flags):
+def assess_result(case, profile, scope, pricing, win, draft, flags, *, used_template=False):
     scenarios = pricing["scenarios"]
     verdict = draft.verdict
     if case == "Clean GO":
@@ -72,7 +72,7 @@ def assess_result(case, profile, scope, pricing, win, draft, flags):
     return actual, passed
 
 
-def evaluate(case, filename, *, as_of, history, reference):
+def evaluate(case, filename, *, as_of, history, reference, assessment=assess_result):
     path = ROOT / "data" / "samples" / filename
     chunks = ingest_file(filename, path.read_bytes())
     print(f"{case} · extracting", file=sys.stderr, flush=True)
@@ -86,7 +86,7 @@ def evaluate(case, filename, *, as_of, history, reference):
     risk = assess_risk(profile, scope, pricing, reconciliation.checks, reconciliation, win=win)
     payload = build_strategy_input(profile, reconciliation, scope, pricing, win, score, risk)
     print(f"{case} · validating strategy", file=sys.stderr, flush=True)
-    draft = generate_strategy(payload)
+    draft, used_template = resolve_strategy(payload)
     slides = proposal_slides(profile=profile, scope=scope, pricing=pricing,
                              reconciliation=reconciliation, checks=reconciliation.checks)
     client_deck(slides=slides)
@@ -95,7 +95,7 @@ def evaluate(case, filename, *, as_of, history, reference):
     build_sources(chunks=chunks, original=profile, profile=profile, checks=reconciliation.checks,
                   reconciliation=reconciliation, scope=scope, pricing=pricing, win=win, score=score,
                   risk=risk, strategy=draft, evidence=payload["evidence"], audit_flags=flags)
-    return assess_result(case, profile, scope, pricing, win, draft, flags)
+    return assessment(case, profile, scope, pricing, win, draft, flags, used_template=used_template)
 
 
 def main():
@@ -110,7 +110,7 @@ def main():
     output = args.output or ROOT / "data" / "evaluation.json"
     llm._api_key()  # Fail before evaluating if live credentials are unavailable.
     history = load_history()
-    model = llm._setting("GEMINI_MODEL") or llm._DEFAULT_MODEL
+    model = llm.configured_model()
     reference = historical_revenue_reference(history)
     rows = []
     with TemporaryDirectory(prefix="copilot-gemini-evaluation-") as directory:

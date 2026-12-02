@@ -101,6 +101,7 @@ def test_pipeline_keeps_multiple_uploads_and_restores_the_original_analysis(monk
     app.file_uploader[0].set_value([files[0]]).run()
     assert not app.exception, list(app.exception)
     assert extraction.call_count == 2
-    assert reconciliation.call_count == 3 and strategy.call_count == 2
+    assert reconciliation.call_count == 3
+    strategy.assert_not_called()
     assert app.session_state.opportunity_profile is not None
     assert len(app.session_state.pipeline_entries) == 2

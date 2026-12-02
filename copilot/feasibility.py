@@ -174,7 +174,9 @@ def service_fit_bounds(scope):
 
 
 _REFUSES_SPLIT = re.compile(
-    r"\b(?:will not|won['’]t|do not|cannot|can['’]t) accept (?:a )?(?:partial (?:offer|bid)|(?:a )?split award)\b",
+    r"\b(?:(?:will not|won['’]t|do not|cannot|can['’]t) accept (?:an? )?"
+    r"(?:partial (?:offers?|bids?)|split awards?)|(?:no|rejects?) (?:partial (?:offers?|bids?)|split awards?)|"
+    r"(?:partial (?:offers?|bids?)|split awards?) (?:are|is) not (?:accepted|allowed|permitted))\b",
     re.I,
 )
 
@@ -414,8 +416,18 @@ def assess_profile(profile, reconciliation=None, *, chunks=()):
             }
     if blocker:
         offered_regions = []
+    missing_core = []
+    if declared is None:
+        missing_core.append("volume")
+    if not any(weight_band(fact.value.label) for fact in weights) and not apparel_evidence:
+        missing_core.append("weights")
+    if not geo or geo_total <= 0 or geo_total > 1.00001:
+        missing_core.append("geography")
+    if missing_core:
+        offered_regions = []
     return {
         **({"bid_blocker": blocker} if blocker else {}),
+        "missing_core": missing_core,
         "declared": rounded(declared), "conversion": daily.value.conversion if daily is not None else None,
         "geo_fit": _range(round(eligible, 6), round(geo_hi, 6)), "not_served_regions": list(dict.fromkeys(outside)),
         "unresolved_regions": list(dict.fromkeys(unresolved)),

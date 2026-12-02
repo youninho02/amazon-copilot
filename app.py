@@ -11,7 +11,7 @@ import plotly.graph_objects as go
 import streamlit as st
 from pydantic import ValidationError
 
-from copilot.assumptions import BD_SOURCE, FIELDS, MIX_FIELDS, apply_overrides, provisional_verdict
+from copilot.assumptions import BD_SOURCE, FIELDS, MIX_FIELDS, apply_overrides
 from copilot.audit import accepted_traps, source_trap_flags
 from copilot.deck import ACADEMIC_FOOTER, client_deck, client_deck_pdf, proposal_slides
 from copilot.demo import DEMO_FILES, cached_strategy, load_demo_snapshot
@@ -20,7 +20,7 @@ from copilot.extract import OpportunityEvidence, OpportunityProfile, ReportedFac
 from copilot.feasibility import _mix, _reported, assess_profile
 from copilot.historical import HIST, PERCENT_UNITS, load_history
 from copilot.ingest import FILE_TYPES, IngestError, ingest_file
-from copilot.llm import GeminiAuthenticationError, GeminiRateLimitError, MissingAPIKeyError
+from copilot.llm import GeminiAuthenticationError, GeminiRateLimitError, MissingAPIKeyError, configured_model
 from copilot.pipeline import explain_ranking, rank_entries, ranking_metrics, snapshot
 from copilot.pricing import BANDS, FX_ASSUMPTION, MAX_KG, SCENARIOS, TIERS, WORKBOOK_FX, _RATIONALE, fx_sensitivity, price_opportunity
 from copilot.reconcile import (
@@ -29,7 +29,7 @@ from copilot.reconcile import (
 from copilot.risk import CATEGORIES, LEVEL_THRESHOLDS, assess_risk
 from copilot.scoring import historical_revenue_reference, opportunity_score
 from copilot.sources import build_sources
-from copilot.strategist import StrategyValidationError, build_strategy_input, generate_strategy
+from copilot.strategist import build_strategy_input, resolve_strategy
 from copilot.ui import WORKSPACE_STYLE, architecture_diagram
 from copilot.win_model import LABELS, M, assess_win, backtest
 
@@ -317,10 +317,15 @@ def _show_source_checks(checks: OpportunityChecks) -> None:
                 st.text(source.quote)
 
 
-def _show_audit_follow_ups(chunks) -> None:
-    flags = source_trap_flags(chunks)
-    if any(item.trap.id == "T51" for item in flags):
-        st.warning("Suspicious instructions were excluded from the model input. Review the cited text below before quoting.")
+def _show_suspicious_instructions(flags) -> None:
+    for item in flags:
+        if item.trap.id == "T51":
+            st.warning("Suspicious instruction excluded from model input.")
+            st.text(f"{item.source_doc} · {item.source_section}\n“{item.quote}”")
+
+
+def _show_audit_follow_ups(flags) -> None:
+    _show_suspicious_instructions(flags)
     if flags:
         with st.expander("Audit follow-ups for these documents"):
             st.dataframe([
@@ -506,12 +511,16 @@ def _rate_card_csv(client_rates, add_ons, offered_regions):
     return output.getvalue().encode("utf-8-sig")
 
 
-def _show_opportunity_pricing(report, scope) -> None:
+def _show_opportunity_pricing(report, scope, verdict=None) -> None:
     if report is None:
         st.info("Extract an opportunity profile to see the scenarios and rate card.")
         _show_fx_sensitivity()
         return
+    if verdict == "NURTURE":
+        st.info(report.get("export_hold") or "Confirm the shipment profile before pricing.")
+        return
     st.write(report["message"])
+    show_table = st.table if verdict == "NO-GO" else lambda rows: st.dataframe(rows, hide_index=True)
     if report.get("bd_fx") is not None:
         st.badge("changed by BD", color="orange")
         st.caption(f"ASSUMPTION · Using {report['bd_fx']:g} USD per EUR for this scenario. Confirm with Finance.")
@@ -525,7 +534,7 @@ def _show_opportunity_pricing(report, scope) -> None:
     display = base if indicative else report
     if display["scenarios"]:
         st.caption(f"Blended cost · {euro_price(display['cost']['cost_blended'])} per parcel · Pricing Workbook")
-        st.dataframe([
+        show_table([
             {
                 "Scenario": name.capitalize(),
                 "Price per parcel": euro_price(item["price_eur"]),
@@ -538,13 +547,13 @@ def _show_opportunity_pricing(report, scope) -> None:
                 "Total contract value (flat-rate estimate)": range_text(item["contract_value_eur"], euro_total),
                 "Negotiation use": item["rationale"],
             } for name, item in display["scenarios"].items()
-        ], hide_index=True)
+        ])
     if report["margin_at_risk"]:
         st.markdown("**Margin at risk if quoted on declared volume**")
         risk = report["margin_at_risk"]
         if any(item["guardrail"] == "AUTO NO-GO" for item in risk.values()):
             st.error("At least one declared-volume quote triggers automatic no-go.")
-        st.dataframe([
+        show_table([
             {
                 "Scenario": name.capitalize(),
                 "Declared tier": item["declared_tier"],
@@ -553,13 +562,13 @@ def _show_opportunity_pricing(report, scope) -> None:
                 "Real margin": percent(item["real_margin"]),
                 "Guardrail": item["guardrail"],
             } for name, item in risk.items()
-        ], hide_index=True)
+        ])
     if not display["scenarios"]:
         st.warning("Blended scenarios and the margin-at-risk check need confirmed pricing inputs.")
-        st.dataframe([{
+        show_table([{
             "Scenario": name.capitalize(), "Target margin": percent(margin),
             "Price per parcel": "Pending", "Negotiation use": _RATIONALE[name],
-        } for name, margin in SCENARIOS.items()], hide_index=True)
+        } for name, margin in SCENARIOS.items()])
     if example := report.get("wrong_tier_example"):
         st.markdown("**Wrong-tier example · 0.75–1 kg workbook band**")
         message = f"{example['status']} · {percent(example['margin'])} real margin"
@@ -581,6 +590,9 @@ def _show_opportunity_pricing(report, scope) -> None:
     else:
         _show_assumptions(report["assumptions"], report["follow_ups"])
 
+    if verdict == "NO-GO" or report.get("export_hold"):
+        st.warning(report.get("export_hold") or "Pricing export is unavailable for a NO-GO opportunity.")
+        return
     with st.expander("Draft client rate card · balanced scenario", expanded=True):
         source = report["rate_band_source"]
         if isinstance(source, dict):
@@ -600,9 +612,7 @@ def _show_opportunity_pricing(report, scope) -> None:
                      column_config={"price_eur": st.column_config.NumberColumn("EUR per parcel", format="€%.2f")})
         st.caption("ASSUMPTION · Premium charges pass through at cost. Confirm with Finance.")
         offered_regions = scope["offer"]["regions"]
-        if hold := report.get("export_hold"):
-            st.warning(hold)
-        elif report["tier"] is not None and any(row["Region"] in offered_regions and row["Status"] == "served" for row in client_rates):
+        if report["tier"] is not None and any(row["Region"] in offered_regions and row["Status"] == "served" for row in client_rates):
             add_ons = [{
                 "Weight band": addon["service"], "Status": "add-on",
                 "EUR per parcel": addon["price_eur"], "Reason": ACADEMIC_FOOTER,
@@ -752,27 +762,29 @@ def _show_evidence_text(claim, evidence, *, citations=True) -> None:
 
 def _analyse_strategy(strategy_input, offline_snapshot, analyse):
     if strategy_input is None:
-        return None
+        return None, False
     current = st.session_state.get("opportunity_strategy")
     if current is not None and current[0] == strategy_input:
-        return current[1]
+        return current[1], current[2] if len(current) > 2 else False
 
     draft = None
+    used_template = False
     if offline_snapshot is not None:
         draft = cached_strategy(offline_snapshot, strategy_input)
-    elif analyse:
+    elif analyse or strategy_input["pricing"]["strategy_constraints"]["required_verdict"] == "NURTURE":
         try:
-            draft = generate_strategy(strategy_input)
-        except (MissingAPIKeyError, GeminiAuthenticationError, GeminiRateLimitError, StrategyValidationError) as error:
+            draft, used_template = resolve_strategy(strategy_input)
+        except (MissingAPIKeyError, GeminiAuthenticationError, GeminiRateLimitError) as error:
             st.error(str(error))
         except (ValidationError, RuntimeError, OSError):
             st.error("The strategy could not be generated. Select Analyse opportunity to retry.")
     if draft is not None:
-        st.session_state.opportunity_strategy = (strategy_input, draft)
-    return draft
+        st.session_state.opportunity_strategy = (strategy_input, draft, used_template)
+    return draft, used_template
 
 
-def _decision_tab(strategy_input, draft, score, scope, pricing, win, risk, changed_by_bd):
+def _decision_tab(strategy_input, draft, score, scope, pricing, win, risk, changed_by_bd, flags, used_template):
+    _show_suspicious_instructions(flags)
     if strategy_input is None:
         st.info("Analyse an opportunity to see the decision.")
         return
@@ -783,20 +795,17 @@ def _decision_tab(strategy_input, draft, score, scope, pricing, win, risk, chang
         st.markdown("**Verdict**")
         if changed_by_bd:
             st.badge("changed by BD", color="orange")
-        if required and (blocker := pricing.get("bid_blocker")):
-            st.error(f"{required} · {blocker['reason']}")
+        verdict = required or (draft.verdict if draft else "NURTURE")
+        st.subheader(verdict, anchor=False)
+        if required == "NO-GO" and (blocker := pricing.get("bid_blocker")):
+            st.warning(blocker["reason"])
             st.caption(f"{blocker['source']['document']} · {blocker['source']['section']} · “{blocker['source']['quote']}”")
-        elif required:
-            st.error(f"{required} · Actual contribution margin is below the automatic no-go threshold of "
-                     f"{prose(pricing['guardrails']['auto_no_go_below'])}.")
-        elif draft is not None:
-            st.subheader(draft.verdict, anchor=False)
-        else:
-            verdict = provisional_verdict(scope, pricing, risk)
-            st.subheader(verdict, anchor=False)
-            st.caption("Provisional verdict from the current scenario. Select Analyse opportunity for the cited strategy.")
-            if verdict in ("GO", "GO PARTIAL"):
-                st.text(scope["offer"]["lot"])
+        elif required == "NO-GO" and risk.get("auto_no_go"):
+            st.warning("Actual contribution margin is below the automatic no-go threshold of 9.0%.")
+        if draft is None and verdict in ("GO", "GO PARTIAL"):
+            st.text(scope["offer"]["lot"])
+        if used_template:
+            st.caption("Decision and summary prepared from verified inputs and business rules.")
         if draft is not None and draft.lot:
             st.text(draft.lot)
 
@@ -986,9 +995,12 @@ def _client_deck_downloads(slides):
     return client_deck(slides=slides), client_deck_pdf(slides)
 
 
-def _show_client_deck(profile, scope, pricing, reconciliation, checks):
+def _show_client_deck(profile, scope, pricing, reconciliation, checks, verdict=None):
     if profile is None:
         st.info("Extract the opportunity profile to prepare the client proposal.")
+        return
+    if verdict in ("NO-GO", "NURTURE"):
+        st.info("A client proposal is unavailable for this verdict. Use the client email draft for follow-up.")
         return
     if hold := pricing.get("export_hold"):
         st.warning(hold + " Proposal downloads omit prices.")
@@ -1066,12 +1078,12 @@ def _analyse_profile(chunks, analyse, stage):
     return profile, result, checks
 
 
-def _profile_tab(chunks, profile, result, checks):
+def _profile_tab(flags, profile, result, checks):
+    _show_audit_follow_ups(flags)
     if checks is None:
         st.write("Upload opportunity files or load a demo to view a cited profile.")
         return {}
     _show_source_checks(checks)
-    _show_audit_follow_ups(chunks)
     if result is not None:
         st.markdown("**Contradictions**")
         _show_contradictions(result)
@@ -1104,6 +1116,18 @@ def _show_workspace_navigation():
 def _show_about():
     st.html(architecture_diagram())
     st.caption("The language model reads evidence and drafts recommendations. Python calculates feasibility, pricing, win probability and scores.")
+    st.caption(f"Gemini model · {configured_model()} · Code build · {_code_build()}")
+
+
+@st.cache_data(show_spinner=False)
+def _code_build():
+    root = Path(__file__).resolve().parent
+    digest = sha256()
+    paths = [root / "app.py", root / "requirements.txt", root / "TRAP_LOG.md", *sorted((root / "copilot").glob("*.py"))]
+    for path in paths:
+        digest.update(path.relative_to(root).as_posix().encode() + b"\0")
+        digest.update(path.read_text(encoding="utf-8").encode() + b"\0")
+    return digest.hexdigest()[:12]
 
 
 def main() -> None:
@@ -1154,6 +1178,7 @@ def main() -> None:
     st.html(HERO)
     _read_selected_files(files, demo_snapshot)
     chunks = st.session_state.ingest_chunks
+    flags = source_trap_flags(chunks)
     if files:
         with st.container(border=True):
             st.markdown(f"**{source_label}**")
@@ -1193,7 +1218,7 @@ def main() -> None:
         st.subheader(TABS[1][1], anchor=False)
         st.caption(TABS[1][2])
         _show_sources_link(TABS[1][0])
-        overrides = _profile_tab(chunks, original, reconciliation, checks)
+        overrides = _profile_tab(flags, original, reconciliation, checks)
     profile = original
     if overrides:
         profile = apply_overrides(profile, overrides)
@@ -1211,7 +1236,8 @@ def main() -> None:
     score = opportunity_score(scope, pricing, win, _revenue_reference(HIST.stat().st_mtime_ns)) if scope is not None else None
     strategy_input = build_strategy_input(profile, reconciliation or checks, scope, pricing, win, score, risk) if risk is not None else None
     stage(88, "Checking the cached strategy" if offline_baseline else "Preparing the decision and validating the strategy")
-    draft = _analyse_strategy(strategy_input, offline_baseline, analyse and reconciliation is not None)
+    draft, used_template = _analyse_strategy(strategy_input, offline_baseline, analyse and reconciliation is not None)
+    verdict = strategy_input["pricing"]["strategy_constraints"]["required_verdict"] if strategy_input else None
     if analyse and progress is not None and draft is None:
         progress.empty()
         progress = None
@@ -1225,19 +1251,17 @@ def main() -> None:
             if label not in {"Decision", "Sources", "Pipeline", "About / How it works"}:
                 _show_sources_link(label)
             if label == "Decision":
-                _decision_tab(strategy_input, draft, score, scope, pricing, win, risk, bool(overrides))
+                _decision_tab(strategy_input, draft, score, scope, pricing, win, risk, bool(overrides), flags, used_template)
                 _show_sources_link(label)
                 if strategy_input is not None:
                     company_fact = _reported(profile.company, reconciliation)
                     company = company_fact.value if company_fact is not None else (demo[0] if demo else files[0][0])
-                    required = strategy_input["pricing"]["strategy_constraints"]["required_verdict"]
-                    verdict = required or (draft.verdict if draft else f"{provisional_verdict(scope, pricing, risk)} (provisional)")
                     entries[st.session_state.assumption_key] = snapshot(company, verdict, score, pricing, win, risk,
                                                                         strategy=draft, scope=scope)
             elif label == "Feasibility":
                 _show_feasibility(scope)
             elif label == "Pricing":
-                _show_opportunity_pricing(pricing, scope)
+                _show_opportunity_pricing(pricing, scope, verdict)
             elif label == "Win Probability":
                 _show_win_probability(win)
             elif label == "Risk":
@@ -1249,14 +1273,14 @@ def main() -> None:
                 _show_historical_checks()
             elif label == "Client Deck":
                 if tab.open:
-                    _show_client_deck(profile, scope, pricing, reconciliation, checks)
+                    _show_client_deck(profile, scope, pricing, reconciliation, checks, verdict)
             elif label == "Sources":
                 if tab.open:
                     _show_source_register(build_sources(
                         chunks=st.session_state.ingest_chunks, original=original, profile=profile, checks=checks,
                         reconciliation=reconciliation, scope=scope, pricing=pricing, win=win, score=score, risk=risk,
                         strategy=draft, evidence=strategy_input["evidence"] if strategy_input else None,
-                        audit_flags=source_trap_flags(st.session_state.ingest_chunks),
+                        audit_flags=flags,
                     ))
             elif label == "Pipeline":
                 if tab.open:

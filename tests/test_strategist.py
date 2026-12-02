@@ -52,11 +52,25 @@ def test_regenerates_unsupported_numbers_with_same_pipeline_json(monkeypatch):
     assert strategist.generate_strategy(inputs) == good
     requests = [call.args for call in model.call_args_list]
     assert len(requests) == 2
-    assert json.loads(requests[0][1]) == json.loads(requests[1][1]) == inputs
+    assert json.loads(requests[0][1]) == inputs
+    retry = json.loads(requests[1][1])
+    assert {"text": "Could you confirm the 8,000 parcels?", "reason": "unsupported numbers"} in retry.pop("rejected_draft_feedback")
+    assert retry == inputs
     assert requests[0][0] != requests[1][0]
     assert "8,000" not in requests[1][0]
     assert "Keep all prose qualitative." in requests[1][0]
     assert "Use the literal keys of the evidence object as evidence_ids." in requests[1][0]
+
+
+def test_exhausted_validation_uses_template_without_changing_code_verdict(monkeypatch):
+    inputs = _input(margin=.085)
+    model = Mock(return_value=_draft())
+    monkeypatch.setattr(strategist, "generate_structured", model)
+    result, used_template = strategist.resolve_strategy(inputs)
+    assert model.call_count == 3
+    assert used_template and result.verdict == "NO-GO" and result.lot is None
+    assert result.executive_summary and result.client_email.body
+    assert strategist.validate_strategy(result, inputs)
 
 
 @pytest.mark.parametrize("claim", ["The shipment weighs 2,800 kg.", "We can also serve France."])

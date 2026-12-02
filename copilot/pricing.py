@@ -30,6 +30,11 @@ _REQUIRED_DISCOUNT = re.compile(
     r"\b(?:bid|quote|rate|price) must be (\d+(?:[.,]\d+)?)\s*%\s*(?:cheaper than|below) (?:the |our )?incumbent\b",
     re.I,
 )
+_HARD_PRICE_CEILING = re.compile(
+    r"\b(?:maximum (?:bid |unit )?(?:price|rate)(?: is| of|:)?|"
+    r"(?:bid|quote|price|rate) (?:must not|cannot) exceed)\s*(?:€\s*|EUR\s+)"
+    r"(\d+(?:[.,]\d+)?)\s*(?:per parcel|/parcel)\b", re.I,
+)
 
 def _load():
     t = {}
@@ -191,21 +196,37 @@ def _buyer_price_blocker(chunks, minimum_price):
     if minimum_price is None:
         return None
     limits = {}
+    incumbent_by_document = {}
     for chunk in chunks:
-        incumbent = _INCUMBENT_RATE.search(chunk["text"])
+        for incumbent in _INCUMBENT_RATE.finditer(chunk["text"]):
+            rate = Decimal(incumbent[1].replace(",", "."))
+            if rate > 0:
+                incumbent_by_document.setdefault(chunk["doc"], {})[rate] = {
+                    "document": chunk["doc"], "section": chunk["section"], "quote": incumbent[0],
+                }
+    for chunk in chunks:
+        if direct := _HARD_PRICE_CEILING.search(chunk["text"]):
+            limit = Decimal(direct[1].replace(",", "."))
+            if limit > 0:
+                limits[limit] = {
+                    "reason": "The buyer’s mandatory price ceiling is below the minimum compliant rate.",
+                    "source": {"document": chunk["doc"], "section": chunk["section"], "quote": direct[0]},
+                    "buyer_ceiling_eur": float(limit),
+                }
         discount = _REQUIRED_DISCOUNT.search(chunk["text"])
-        if not (incumbent and discount):
+        rates = incumbent_by_document.get(chunk["doc"], {})
+        if not discount or len(rates) != 1:
             continue
-        rate = Decimal(incumbent[1].replace(",", "."))
+        rate, incumbent_source = next(iter(rates.items()))
         saving = Decimal(discount[1].replace(",", "."))
-        if rate <= 0 or not 0 < saving < 100:
+        if not 0 < saving < 100:
             continue
         limit = rate * (1 - saving / 100)
         source = {"document": chunk["doc"], "section": chunk["section"], "quote": discount[0]}
         limits[limit] = {
             "reason": "The buyer’s mandatory price ceiling is below the minimum compliant rate.",
             "source": source,
-            "incumbent_source": {**source, "quote": incumbent[0]},
+            "incumbent_source": incumbent_source,
             "buyer_ceiling_eur": float(limit),
         }
     if len(limits) == 1:
@@ -218,7 +239,8 @@ def _buyer_price_blocker(chunks, minimum_price):
 def price_opportunity(scope, chunks=(), *, fx=WORKBOOK_FX):
     """Keep quote eligibility separate from internal base-case economics."""
     chunks = list(chunks)
-    report = _price_scope(scope, chunks, fx)
+    missing_core = scope.get("missing_core")
+    report = _price_scope({**scope, "tier_basis_daily": None} if missing_core else scope, chunks, fx)
     if hold := dangerous_goods_export_hold(chunks):
         report["export_hold"] = hold
     blocker = scope.get("bid_blocker") or _buyer_price_blocker(filter_document_instructions(chunks), report["walk_away_eur"])
@@ -226,6 +248,9 @@ def price_opportunity(scope, chunks=(), *, fx=WORKBOOK_FX):
         report["bid_blocker"] = blocker
         hold = f"Pricing export is on hold. {blocker['reason']}"
         report["export_hold"] = " ".join(filter(None, (report.get("export_hold"), hold)))
+    if missing_core:
+        report["export_hold"] = report.get("export_hold") or "Pricing is unavailable until volume, weights and destinations are confirmed."
+        return report
     base = scope.get("base_case", {})
     daily = base.get("serviceable")
     indicative = not report["scenarios"]

@@ -50,6 +50,10 @@ def _setting(name: str) -> str:
     return ""
 
 
+def configured_model() -> str:
+    return _setting("GEMINI_MODEL") or _DEFAULT_MODEL
+
+
 def _api_key() -> str:
     if key := _setting("GEMINI_API_KEY"):
         return key
@@ -115,7 +119,7 @@ def generate_structured(
     instructions: str, input_text: str, schema: type[ResponseModel]
 ) -> ResponseModel:
     """Return a Pydantic response to trusted instructions and separate input data."""
-    model = _setting("GEMINI_MODEL") or _DEFAULT_MODEL
+    model = configured_model()
     batches = _schema_batches(schema.model_json_schema())
     config = {
         "system_instruction": (
