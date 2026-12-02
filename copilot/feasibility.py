@@ -405,7 +405,12 @@ def assess_profile(profile, reconciliation=None, *, chunks=()):
     requested_base = declared_base + ((separate_returns["low"] + separate_returns["high"]) / 2
                                       if separate_returns and not returns_in_total else 0) if declared_base is not None else None
     blocker = None
-    if by_region["outside"] or heavy or oversized or (requirement and requirement.value) or (pudo and pudo.value):
+    confirmed_exclusion = (
+        by_region["outside"] or heavy or oversized or b2b_share
+        or (returns_in_total and returns_share)
+        or (requirement and requirement.value) or (pudo and pudo.value)
+    )
+    if confirmed_exclusion:
         refusal = next(((chunk, match[0]) for chunk in filter_document_instructions(chunks)
                         if (match := _REFUSES_SPLIT.search(chunk["text"]))), None)
         if refusal:
