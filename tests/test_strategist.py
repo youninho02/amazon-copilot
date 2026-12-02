@@ -55,6 +55,8 @@ def test_regenerates_unsupported_numbers_with_same_pipeline_json(monkeypatch):
     assert json.loads(requests[0][1]) == json.loads(requests[1][1]) == inputs
     assert requests[0][0] != requests[1][0]
     assert "8,000" not in requests[1][0]
+    assert "Keep all prose qualitative." in requests[1][0]
+    assert "Use the literal keys of the evidence object as evidence_ids." in requests[1][0]
 
 
 @pytest.mark.parametrize("claim", ["The shipment weighs 2,800 kg.", "We can also serve France."])
