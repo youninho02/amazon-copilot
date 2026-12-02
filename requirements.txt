@@ -1,0 +1,15 @@
+streamlit==1.68.0
+pandas
+openpyxl
+python-docx
+python-pptx
+pdfplumber
+google-genai>=3.6.1,<4
+httpx2>=2,<3
+pydantic
+filelock
+pytest
+scikit-learn
+scipy
+matplotlib
+plotly

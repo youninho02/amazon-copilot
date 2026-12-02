@@ -1,0 +1,296 @@
+"""Deterministic pricing based on the Pricing Workbook's USD cost components."""
+import csv
+import math
+import re
+from decimal import Decimal, ROUND_CEILING
+from pathlib import Path
+
+from copilot.feasibility import MAX_KG, weight_bands_in_text
+
+DATA = Path(__file__).resolve().parents[1] / "data" / "cost_table.csv"
+WORKBOOK_FX = 1.16
+FX_ASSUMPTION = (
+    "FX rate from the Pricing Workbook (undated), costs converted from USD at 1.16, "
+    "assumption, confirm with Finance"
+)
+_COMPONENTS = ("first_mile", "middle_mile", "last_mile", "other_fixed")
+BANDS = [.25, .5, .75, 1, 1.5, 2, 2.5, 3, 4, 5, 6, 7, 9, 12, 15, 18, 21, 24, 27, 30]
+BALEARIC_MULT = 1.35
+GUARDRAILS = {"auto_no_go_below": 0.09, "vp_approval_below": 0.13, "minimum": 0.13, "target": 0.21}
+ADDONS = {"SOD": 0.10, "OTP": 0.35, "POUD": 0.0}
+SCENARIOS = {"aggressive": 0.13, "balanced": 0.17, "conservative": 0.21}
+PRICING_MESSAGE = "All included, no fuel, peak or weekend surcharges."
+_PRICING_BANDS = re.compile(r"\b(?:per weight band|(?:pricing|rate[ -]card) weight bands?)\b", re.I)
+
+def _load():
+    t = {}
+    with DATA.open(encoding="utf-8", newline="") as file:
+        for row in csv.DictReader(file):
+            key = row["daily_volume_tier"], float(row["weight_band_max_kg"])
+            t[key] = sum(float(row[f"{component}_usd"]) for component in _COMPONENTS)
+    return t
+COST_USD = _load()
+COST = {key: value / WORKBOOK_FX for key, value in COST_USD.items()}
+TIERS = list(dict.fromkeys(k[0] for k in COST))
+
+def volume_tier(daily_serviceable):
+    """Tier is chosen on SERVICEABLE daily volume, never on the volume the client declares."""
+    for t in TIERS:
+        if "+" in t or daily_serviceable <= int(t.split("-")[1]):
+            return t
+
+def _cost_at_fx(cost_usd, fx):
+    if not math.isfinite(fx) or fx <= 0:
+        raise ValueError("FX must be a positive number of USD per EUR.")
+    return cost_usd / fx
+
+
+def fx_sensitivity(tier, weight_band_max_kg):
+    """Illustrative Peninsula prices at the balanced margin for a single cost band."""
+    usd = COST_USD[tier, weight_band_max_kg]
+    return {
+        fx: round(_cost_at_fx(usd, fx) / (1 - SCENARIOS["balanced"]), 3)
+        for fx in (1.10, WORKBOOK_FX, 1.20)
+    }
+
+
+def _blended_cost(daily_serviceable, weight_mix, balearic_share, fx):
+    tier, lo, w = volume_tier(daily_serviceable), [0] + BANDS[:-1], [0.0] * len(BANDS)
+    for a, b, s in weight_mix:
+        b = min(b, MAX_KG)
+        if a >= b or s <= 0:
+            continue
+        for i, (l, h) in enumerate(zip(lo, BANDS)):
+            w[i] += s * max(0, min(b, h) - max(a, l)) / (b - a)
+    tot = sum(w)
+    if not tot:
+        raise ValueError("A serviceable weight mix is required.")
+    base_usd = sum(COST_USD[(tier, h)] * x / tot for h, x in zip(BANDS, w))
+    base = _cost_at_fx(base_usd, fx)
+    return {"tier": tier, "cost_peninsula": base,
+            "cost_blended": base * (1 + (BALEARIC_MULT - 1) * balearic_share)}
+
+
+def blended_cost(daily_serviceable, weight_mix, balearic_share=0.0, *, fx=WORKBOOK_FX):
+    """Renormalise eligible weight shares and return rounded EUR costs."""
+    costs = _blended_cost(daily_serviceable, weight_mix, balearic_share, fx)
+    return {**costs, "cost_peninsula": round(costs["cost_peninsula"], 4),
+            "cost_blended": round(costs["cost_blended"], 4)}
+
+def margin_status(margin):
+    if margin < GUARDRAILS["auto_no_go_below"]: return "AUTO NO-GO"
+    if margin < GUARDRAILS["vp_approval_below"]: return "VP APPROVAL REQUIRED"
+    if margin < GUARDRAILS["target"]: return "OK (below target)"
+    return "OK (at or above target)"
+
+def scenarios(daily_serviceable, weight_mix, balearic_share=0.0, days=365, *, fx=WORKBOOK_FX):
+    c = blended_cost(daily_serviceable, weight_mix, balearic_share, fx=fx)
+    actual = _blended_cost(daily_serviceable, weight_mix, balearic_share, fx)["cost_blended"]
+    out = {"cost": c, "scenarios": {}}
+    for name, m in SCENARIOS.items():
+        price = c["cost_blended"] / (1 - m)
+        price = max(round(price, 3), _quote_price(actual, GUARDRAILS["minimum"], 3))
+        out["scenarios"][name] = {"margin": m, "avg_price_eur": price, "status": margin_status(m),
+                                  "annual_revenue_eur": round(price * daily_serviceable * days)}
+    return out
+
+def real_margin(price, cost): return 1 - cost / price
+
+
+def _quote_price(cost, margin, precision):
+    step = Decimal(1).scaleb(-precision)
+    return float((Decimal(str(cost)) / (1 - Decimal(str(margin)))).quantize(step, rounding=ROUND_CEILING))
+
+
+def benchmark_annual_revenue(daily_serviceable, avg_weight_kg):
+    """Illustrative Peninsula revenue at the observed average weight and balanced margin."""
+    if daily_serviceable <= 0 or not 0 < avg_weight_kg <= MAX_KG:
+        return None
+    band = next(upper for upper in BANDS if avg_weight_kg <= upper)
+    cost = COST[volume_tier(daily_serviceable), band]
+    return _quote_price(cost, SCENARIOS["balanced"], 3) * daily_serviceable * 365
+
+
+def _rate_bands(scope, chunks):
+    for chunk in chunks:
+        for line in chunk["text"].splitlines():
+            if _PRICING_BANDS.search(line) and (bands := list(weight_bands_in_text(line))):
+                return list(dict.fromkeys(bands)), {
+                    "document": chunk["doc"], "section": chunk["section"], "quote": line,
+                }
+    if scope["weight_bands"]:
+        return scope["weight_bands"], "Cited client weight bands from the opportunity profile."
+    return [
+        (f"{low:g}–{high:g} kg", low, high) for low, high in zip([0, *BANDS[:-1]], BANDS)
+    ], "Pricing Workbook · Weight-band headers"
+
+
+def _rate_rows(scope, bands, tier, fx):
+    regions = [
+        ("Spanish Peninsula", 1, None),
+        ("Balearic Islands", BALEARIC_MULT, None),
+        *((region, None, "Destination is outside service coverage.") for region in scope["not_served_regions"]),
+        *((region, None, "Destination mix needs a covered-lane split.") for region in scope["unresolved_regions"]),
+    ]
+    for label, low, high in bands:
+        intervals = [(label, low, high)]
+        if low < MAX_KG and (high is None or high > MAX_KG):
+            intervals = [(f"{label} · up to 15 kg", low, MAX_KG), (f"{label} · above 15 kg", MAX_KG, high)]
+        for band, minimum, maximum in intervals:
+            for region, factor, reason in regions:
+                status, price, cost = "served", None, None
+                if minimum >= MAX_KG or region in scope["not_served_regions"]:
+                    status = "not served"
+                    reason = "Parcels over 15 kg are outside the service limit." if minimum >= MAX_KG else reason
+                elif tier is None or factor is None:
+                    status = "pending"
+                    reason = reason or "A positive serviceable volume tier needs confirmation."
+                else:
+                    # The highest intersecting workbook cost protects the margin across a wide client band.
+                    workbook_bands = [
+                        upper for lower, upper in zip([0, *BANDS[:-1]], BANDS)
+                        if lower < maximum and upper > minimum
+                    ]
+                    cost = max(_cost_at_fx(COST_USD[tier, upper], fx) for upper in workbook_bands) * factor
+                    price = _quote_price(cost, SCENARIOS["balanced"], 2)
+                yield {
+                    "region": region, "band": band, "price_eur": price, "cost_eur": cost,
+                    "status": status, "reason": reason,
+                }
+    for service, reason in _RATE_CARD_EXCLUSIONS.items():
+        yield {
+            "region": "All lanes", "band": service, "price_eur": None, "cost_eur": None,
+            "status": "not served", "reason": reason,
+        }
+
+
+_RATE_CARD_EXCLUSIONS = {
+    "Over 80 × 80 × 60 cm": "Parcels exceed the dimension limit.",
+    "Client returns": "The service is forward home delivery only.",
+    "PUDO / lockers": "Pickup points and lockers are outside the home-delivery scope.",
+    "Palletised B2B": "Palletised business deliveries are outside service scope.",
+    "Dangerous Goods Category 2": "Forbidden under the service rules.",
+}
+_RATIONALE = {
+    "aggressive": "Use for the strongest competitive price request. It leaves the least cost headroom.",
+    "balanced": "Use as the opening offer. It leaves room to negotiate while protecting contribution.",
+    "conservative": "Use when capacity, parcel mix, or implementation costs are uncertain. It protects the target margin.",
+}
+
+
+def price_opportunity(scope, chunks=(), *, fx=WORKBOOK_FX):
+    """Keep quote eligibility separate from internal base-case economics."""
+    report = _price_scope(scope, chunks, fx)
+    base = scope.get("base_case", {})
+    daily = base.get("serviceable")
+    indicative = not report["scenarios"]
+    base_report = report
+    if indicative and daily and base.get("apparel_proxy") and base["weight_mix"] and base["balearic_share"] is not None:
+        base_report = _price_scope({
+            **scope, "tier_basis_daily": daily, "serviceable": {"low": daily, "high": daily},
+            "weight_mix": base["weight_mix"], "balearic_share": base["balearic_share"],
+        }, chunks, fx)
+
+    if daily is not None and base_report["scenarios"]:
+        report["base_case"] = {
+            "indicative": indicative, "serviceable": daily, "tier": base_report["tier"], "cost": base_report["cost"],
+            "scenarios": {
+                name: {**scenario, "base_annual_revenue_eur": round(daily * scenario["price_eur"] * 365),
+                       "annual_revenue_eur": {key: round(volume * scenario["price_eur"] * 365)
+                                              for key, volume in scope["serviceable"].items()}}
+                for name, scenario in base_report["scenarios"].items()
+            },
+            "assumption_questions": base["assumption_questions"] | base_report["assumption_questions"],
+        }
+        if base.get("apparel_proxy"):
+            report["wrong_tier_example"] = _single_band_wrong_tier(base["declared"], daily, fx)
+    return report
+
+
+def _single_band_wrong_tier(declared, daily, fx):
+    """Isolate the 0.75–1 kg example from the deal-wide mix and its verdict."""
+    wrong_tier, correct_tier = volume_tier(declared), volume_tier(daily)
+    wrong_cost = _cost_at_fx(COST_USD[wrong_tier, 1], fx)
+    correct_cost = _cost_at_fx(COST_USD[correct_tier, 1], fx)
+    quote = _quote_price(wrong_cost, SCENARIOS["conservative"], 3)
+    margin = real_margin(quote, correct_cost)
+    return {"declared": declared, "serviceable": daily, "declared_tier": wrong_tier,
+            "serviceable_tier": correct_tier, "quote": quote, "margin": margin, "status": margin_status(margin)}
+
+
+def _price_scope(scope, chunks, fx):
+    basis = scope["tier_basis_daily"]
+    tier = volume_tier(basis) if basis is not None and basis > 0 else None
+    bands, band_source = _rate_bands(scope, chunks)
+    output = {
+        "tier": tier, "tier_basis_daily": basis, "cost": None,
+        "scenarios": {}, "margin_at_risk": {}, "message": PRICING_MESSAGE,
+        "walk_away_eur": None,
+        "guardrails": {
+            "minimum_margin": f"{GUARDRAILS['minimum']:.0%}",
+            "auto_no_go_below": f"{GUARDRAILS['auto_no_go_below']:.0%}",
+            "source": {"document": "CONTEXT.md", "section": "Pricing (Pricing Workbook)",
+                       "quote": "target contribution margin 21%, minimum 13%, VP approval below 13%, automatic no-go below 9%"},
+        },
+        "rate_card": list(_rate_rows(scope, bands, tier, fx)),
+        "rate_band_source": band_source,
+        "add_ons": [{"service": service, "price_eur": price} for service, price in ADDONS.items()],
+        "follow_ups": [], "assumptions": [], "assumption_questions": {},
+    }
+    follow_ups = output["follow_ups"]
+    assumptions = output["assumptions"]
+    if tier is None:
+        follow_ups.append("What positive serviceable daily volume can be committed for pricing?")
+    if not scope["weight_mix"]:
+        follow_ups.append("What is the verified weight mix for the serviceable parcel volume?")
+    if scope["balearic_share"] is None:
+        follow_ups.append("What share of the serviceable parcels is for the Balearics?")
+    if follow_ups:
+        return output
+
+    cost = _blended_cost(basis, scope["weight_mix"], scope["balearic_share"], fx)
+    output["cost"] = cost
+    output["walk_away_eur"] = _quote_price(cost["cost_blended"], GUARDRAILS["minimum"], 3)
+    bounds = scope["serviceable"]
+    actual_cost = {
+        key: _blended_cost(daily, scope["weight_mix"], scope["balearic_share"], fx)["cost_blended"]
+        for key, daily in (("low", basis), ("high", bounds["high"]))
+    }
+    assumptions.extend([
+        "The geographic and weight mix is held constant across the serviceable volume range.",
+        "Where a client weight band spans finer workbook bands, the blend spreads its share uniformly by weight.",
+    ])
+    follow_ups.append("Can you confirm the regional mix and finer workbook-band shares for eligible parcels?")
+    output["assumption_questions"].update(dict.fromkeys(assumptions, follow_ups[-1]))
+    term = scope["contract_term"]
+    if term is None:
+        follow_ups.append("Can you confirm the contract term for total contract value?")
+    else:
+        assumptions.append("Contract value holds annual volumes and rates constant over the cited term.")
+        follow_ups.append("Can you confirm all contract-year volumes and indexation terms?")
+        output["assumption_questions"][assumptions[-1]] = follow_ups[-1]
+    declared_tier = volume_tier(scope["declared"]["high"])
+    declared_cost = _blended_cost(scope["declared"]["high"], scope["weight_mix"], scope["balearic_share"], fx)
+
+    for name, margin in SCENARIOS.items():
+        quote = _quote_price(cost["cost_blended"], margin, 3)
+        revenue = {key: round(quote * daily * 365) for key, daily in bounds.items()}
+        contribution = {
+            key: round((quote - actual_cost[key]) * daily * 365) for key, daily in bounds.items()
+        }
+        contract_value = {
+            key: round(quote * daily * 365 * term["years"]) for key, daily in bounds.items()
+        } if term else None
+        output["scenarios"][name] = {
+            "target_margin": margin, "guardrail": margin_status(margin), "price_eur": quote,
+            "actual_margin": round(real_margin(quote, cost["cost_blended"]), 12),
+            "annual_revenue_eur": revenue, "annual_contribution_eur": contribution,
+            "contract_value_eur": contract_value, "rationale": _RATIONALE[name],
+        }
+        wrong_quote = _quote_price(declared_cost["cost_blended"], margin, 3)
+        actual_margin = real_margin(wrong_quote, cost["cost_blended"])
+        output["margin_at_risk"][name] = {
+            "declared_tier": declared_tier, "serviceable_tier": tier, "wrong_quote_eur": wrong_quote,
+            "real_margin": actual_margin, "guardrail": margin_status(actual_margin),
+        }
+    return output

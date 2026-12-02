@@ -1,0 +1,16 @@
+Subject: Bruma & Sal Cosmetics parcel service pilot
+Fictional correspondence for the academic exercise.
+
+Date: Mon, 16 Nov 2026 10:00:00 +0100
+From: Elena Ríos, Commercial Director, Bruma & Sal Cosmetics
+To: Account team
+
+We sell cosmetics directly to consumers. Our planning sheet says about 1,200 parcels a day on a normal week. We need lower delivery costs. Price is our main reason for changing carriers, and I would rate it 4 out of 5 for importance. Please include parcel lockers in the proposal. We can retain another carrier if the home-delivery pilot has a separate scope.
+
+Date: Wed, 18 Nov 2026 14:15:00 +0100
+From: Víctor León, Fulfilment Manager, Bruma & Sal Cosmetics
+To: Elena Ríos and account team
+
+The dispatch export shows about 1,500 parcels a day on a normal week. The 1,200 estimate came from an older planning sheet. Last month's postcode split was mainland Spain 85%, Portugal 10%, and Canary Islands 5%. The pilot is B2C only, with B2B at 0%. Returns stay with our current carrier and are outside the pilot.
+
+The weight split is 0–0.5 kg: 80%, and 0.5–1 kg: 20%. Standard cartons are 30 × 20 × 10 cm: 100%. Some orders contain aerosol cosmetics. We haven't confirmed their transport classifications or how many parcels contain them. Can you tell us what product documentation you need?
