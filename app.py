@@ -548,6 +548,11 @@ def _show_opportunity_pricing(report, scope, verdict=None) -> None:
     elif report["tier"] is not None:
         st.caption(f"Pricing tier · {report['tier']} · serviceable floor of {volume(report['tier_basis_daily'])}")
     display = base if indicative else report
+    if gap := report.get("soft_target_gap"):
+        st.warning(
+            f"Buyer target {euro_price(gap['target_eur'])} per parcel is {euro_price(gap['gap_eur'])} below "
+            f"the 13% margin floor of {euro_price(gap['floor_eur'])}. Keep the floor and confirm the buyer’s flexibility."
+        )
     if comparison := report.get("tier_comparison"):
         st.warning("Tier boundary risk. The service-period average is used for planning. The normal-day prices show the cost if dispatch stays below the boundary.")
         st.table([{"Basis": label, "Parcels/day": whole(row["daily"]), "Tier": row["tier"],
@@ -868,7 +873,8 @@ def _decision_tab(strategy_input, draft, score, scope, pricing, win, risk, chang
         metrics = st.columns(4)
         if missing_data:
             for column, label in zip(metrics, ("Opportunity score", "Win probability", "Risk score")):
-                column.metric(label, "Not enough data")
+                column.markdown(f"**{label}**")
+                column.markdown("Not enough data")
         else:
             metrics[0].metric("Opportunity score", score_text(score["base_score"]))
             metrics[0].caption(f"Sensitivity · {range_text(score['sensitivity'], whole, suffix='/100')}")
@@ -878,8 +884,14 @@ def _decision_tab(strategy_input, draft, score, scope, pricing, win, risk, chang
             metrics[1].caption(f"Sensitivity · {_probability_label(win['probability'])}")
             metrics[2].metric("Risk score", score_text(risk["base_score"]))
             metrics[2].caption(f"{risk['base_level']} · Sensitivity {range_text(risk['score'], whole, suffix='/100')}")
-        recommended = draft.recommended_scenario.capitalize() if draft is not None and draft.recommended_scenario else "—"
-        metrics[3].metric("Recommended scenario", recommended)
+        recommended = draft.recommended_scenario if draft is not None else None
+        if verdict in ("GO", "GO PARTIAL") and not recommended:
+            recommended = "aggressive" if pricing.get("soft_target_gap") else "balanced"
+        if verdict in ("GO", "GO PARTIAL") and pricing.get("soft_target_gap"):
+            recommended = "aggressive"
+        metrics[3].metric("Recommended scenario", recommended.capitalize() if recommended else "—")
+        if recommended and not pricing["scenarios"]:
+            metrics[3].caption("Planning recommendation · confirm eligible pricing before quoting.")
         if draft is not None:
             st.markdown("**Reasons**")
             for reason in draft.reasons:
@@ -1172,8 +1184,8 @@ def _profile_tab(flags, profile, result, checks):
         st.markdown("**Contradictions**")
         _show_contradictions(result)
     if profile is not None:
-        if profile.extraction_notice:
-            st.warning(profile.extraction_notice)
+        if notice := getattr(profile, "extraction_notice", None):
+            st.warning(notice)
         _show_profile(profile)
     overrides = _show_assumption_editor(profile, result) if profile is not None else {}
     questions = (
@@ -1221,6 +1233,10 @@ def main() -> None:
         page_icon=":material/local_shipping:",
         layout="wide",
     )
+    build = _code_build()
+    if st.session_state.get("analysis_build") != build:
+        st.session_state.clear()
+        st.session_state["analysis_build"] = build
     st.session_state.setdefault("upload_revision", 0)
     st.session_state.setdefault("demo", None)
     st.session_state.setdefault("demo_error", None)

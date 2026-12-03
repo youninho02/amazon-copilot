@@ -654,8 +654,16 @@ def resolve_strategy(payload):
     if verdict == "NURTURE":
         return _template_strategy(payload), True
     try:
-        return generate_strategy(payload), False
+        draft, fallback = generate_strategy(payload), False
     except (RuntimeError, OSError):
         if verdict is None:
             raise
-        return _template_strategy(payload), True
+        draft, fallback = _template_strategy(payload), True
+    questions = payload["feasibility"].get("required_client_questions", ())
+    if verdict in ("GO", "GO PARTIAL") and questions:
+        email = draft.client_email
+        missing = [question for question in questions if question not in email.body]
+        if missing:
+            email = email.model_copy(update={"body": email.body + "\n\n" + "\n".join(missing)})
+            draft = draft.model_copy(update={"client_email": email})
+    return draft, fallback

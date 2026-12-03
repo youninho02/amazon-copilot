@@ -3,7 +3,7 @@
 ## Service (Service Description)
 - Coverage: Spanish Peninsula + Balearic Islands only. NOT supported: Portugal, Canary Islands, Ceuta, Melilla, any international (France, Italy).
 - Home delivery only. NOT supported: PUDO/lockers, client returns, B2B palletised. (Historical data dictionary: "B2C only".)
-- Limits: max 15 kg, max 80x80x60 cm. Forbidden: Dangerous Goods category 2.
+- Limits: max 15 kg, max 80x80x60 cm. Forbidden: ADR class 2 (gases).
 - Speed: 24 to 48 h (D+1 / D+2). Balearics transit time is not stated: ASSUMPTION needed.
 - 7/7 injection and delivery; Saturday and Sunday delivery included at no extra cost.
 - Service reference wording used in citations is “Up to 5 delivery attempts. Delivery accuracy 98.7%. Tracking on 100% of shipments.”

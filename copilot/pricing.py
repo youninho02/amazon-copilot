@@ -183,7 +183,7 @@ _RATE_CARD_EXCLUSIONS = {
     "Client returns": "The service is forward home delivery only.",
     "PUDO / lockers": "Pickup points and lockers are outside the home-delivery scope.",
     "Palletised B2B": "Palletised business deliveries are outside service scope.",
-    "Dangerous Goods Category 2": "Forbidden under the service rules.",
+    "ADR class 2 (gases)": "Forbidden under the service rules.",
 }
 _RATIONALE = {
     "aggressive": "Use for the strongest competitive price request. It leaves the least cost headroom.",
@@ -244,8 +244,12 @@ def price_opportunity(scope, chunks=(), *, fx=WORKBOOK_FX):
     if scope.get("read_questions"):
         report["export_hold"] = "Pricing is unavailable until the unreadable evidence or unknown units are clarified."
         return report
-    if hold := dangerous_goods_export_hold(chunks):
+    if hold := dangerous_goods_export_hold(chunks, partition=scope.get("hazard_partition")):
         report["export_hold"] = hold
+    if scope.get("hazard_unresolved"):
+        report["export_hold"] = "Pricing is unavailable until the forbidden goods are separated and the remaining parcel mix is confirmed."
+        report["scenarios"] = {}
+        return report
     base = scope.get("base_case", {})
     daily = base.get("serviceable")
     indicative = not report["scenarios"]
@@ -265,6 +269,22 @@ def price_opportunity(scope, chunks=(), *, fx=WORKBOOK_FX):
     blocker = scope.get("bid_blocker") or _buyer_price_blocker(
         filter_document_instructions(chunks), base_report["walk_away_eur"]
     )
+    if base_report["walk_away_eur"] is not None:
+        for chunk in filter_document_instructions(chunks):
+            for sentence in re.split(r"(?<=[.!?])\s+|\n", chunk["text"]):
+                target = re.search(
+                    r"(?:€\s*|EUR\s+)(\d+(?:[.,]\d+)?)\s*per (?:forward )?parcel"
+                    r"(?=[^.!?\n]*\b(?:target|flexible)\b)|\btarget(?:ing| price)?(?:\s+(?:is|of|at))?\s*(?:€\s*|EUR\s+)(\d+(?:[.,]\d+)?)\s*per (?:forward )?parcel",
+                    sentence, re.I,
+                )
+                if target and not blocker:
+                    value = float(next(part for part in target.groups() if part is not None).replace(",", "."))
+                    if value < base_report["walk_away_eur"]:
+                        report["soft_target_gap"] = {
+                            "target_eur": value, "floor_eur": base_report["walk_away_eur"],
+                            "gap_eur": base_report["walk_away_eur"] - value,
+                            "source": {"document": chunk["doc"], "section": chunk["section"], "quote": sentence},
+                        }
     if blocker:
         report["bid_blocker"] = blocker
         hold = f"Pricing export is on hold. {blocker['reason']}"

@@ -77,6 +77,19 @@ class DimensionBand(Share):
     dimensions: str | None
 
 
+class ScopeObservation(StrictModel):
+    """A source-labelled business category, independent of the source language."""
+    label: str
+    category: Literal[
+        "Spanish Peninsula", "Balearic Islands", "Canary Islands", "Ceuta/Melilla",
+        "Portugal", "France", "Italy", "Other region",
+        "B2C home", "B2B/pallet", "Locker/PUDO", "Returns",
+        "Explicitly non-dangerous", "ADR class 2 (gases)", "Other forbidden goods", "Dangerous goods unknown",
+        "Single bundle", "Split allowed", "Lots", "Pilot",
+    ]
+    share_pct: Percent | None
+
+
 class PainPoint(StrictModel):
     category: PainCategory
     details: str
@@ -141,6 +154,7 @@ class OpportunityEvidence(StrictModel):
     competitive_intensity: ReportedFact[Severity]
     capacity_confirmed: ReportedFact[bool]
     client_cash_risk: ReportedFact[bool]
+    scope_observations: list[Fact[ScopeObservation]] = Field(default_factory=list)
 
 
 class OpportunityProfile(OpportunityEvidence):
@@ -184,7 +198,11 @@ establish either field. Copy table shares in percentage points as stated and
 leave share_pct null if there is only qualitative wording. Never balance tables,
 infer missing regions, or substitute serviceable volume. Exclude subtotal and
 total rows from mixes and retain each supplied line item. Geography stays at the
-level stated in the source.
+level stated in the source. In scope_observations, classify each explicitly described region, delivery
+flow, safety classification and award structure into the schema categories, regardless of document
+language. Keep the original label and quote. For dangerous goods, distinguish declared ADR class 2,
+product mentions awaiting classification, and an explicit clearance. Attach a stated share only
+to the flow it actually quantifies. Keep a separate observation for any explicitly cleared remainder.
 
 Record industry as described and sector_match as the closest defensible historical
 category from the schema. Map each documented pain to a schema category only when
@@ -203,6 +221,7 @@ assessment or confirmation of financial stability.
 """
 
 _QUESTIONS = {
+    "scope_observations": "Can you confirm any unresolved service or award requirements?",
     "company": "What is the prospect's legal company name?",
     "industry": "What business does the prospect operate?",
     "sector_match": "Which historical industry category best fits the prospect?",
@@ -291,7 +310,7 @@ def _numbers_supported(fact: Fact, quote: str) -> bool:
     value = fact.value
     if isinstance(value, Volume):
         numbers = (value.point, value.low, value.high)
-    elif isinstance(value, Share):
+    elif isinstance(value, (Share, ScopeObservation)):
         numbers = (value.share_pct,)
     elif isinstance(value, PainPoint):
         numbers = (value.severity,)
@@ -342,7 +361,9 @@ def _verify_evidence(evidence: OpportunityEvidence, chunks: list[Chunk]) -> tupl
             alternatives = [verify(alt, question) for alt in field.alternatives]
             verified[name] = verify(field, question).model_copy(update={"alternatives": alternatives})
         else:
-            verified[name] = [verify(item, question) for item in field] or [Fact(**_missing(question))]
+            verified[name] = [verify(item, question) for item in field]
+            if not verified[name] and name != "scope_observations":
+                verified[name] = [Fact(**_missing(question))]
     return verified, unverified
 
 
@@ -412,7 +433,9 @@ def table_rows(chunk: Chunk) -> list[tuple[list[str], str]]:
             rows.append((row, chunk["text"][start:end].strip()))
             start = end
         return rows
-    if chunk["doc"].lower().endswith(".md"):
+    if chunk["doc"].lower().endswith(".md") or any(
+        line.strip().startswith("|") and line.strip().endswith("|") for line in chunk["text"].splitlines()
+    ):
         return [
             ([cell.strip() for cell in line.strip().strip("|").split("|")], line.strip())
             if "|" in line else ([], line)
@@ -518,14 +541,19 @@ def extract_profile(chunks: Iterable[Chunk]) -> OpportunityProfile:
 
     evidence_chunks = filter_document_instructions([chunk for chunk in chunks if chunk["text"].strip()])
     notice = None
-    try:
-        evidence = (generate_structured(_INSTRUCTIONS, json.dumps(evidence_chunks, ensure_ascii=False), OpportunityEvidence)
-                    if evidence_chunks else None)
-    except (ValidationError, RuntimeError):
-        if not any(chunk["doc"].lower().endswith(".docx") for chunk in chunks):
-            raise
-        evidence = None
-        notice = "Gemini could not complete profile extraction. Only facts recoverable directly from the document were used."
+    evidence = None
+    word = any(chunk["doc"].lower().endswith(".docx") for chunk in chunks)
+    if evidence_chunks:
+        request = json.dumps(evidence_chunks, ensure_ascii=False)
+        for attempt in range(2 if word else 1):
+            try:
+                evidence = generate_structured(_INSTRUCTIONS, request, OpportunityEvidence)
+                break
+            except (ValidationError, RuntimeError):
+                if not word:
+                    raise
+                if attempt:
+                    notice = "Gemini could not complete profile extraction. Only facts recoverable directly from the document were used."
     if evidence is None:
         evidence = OpportunityEvidence.model_validate({
             name: [] if get_origin(field.annotation) is list else _missing(_QUESTIONS[name]) | {"alternatives": []}

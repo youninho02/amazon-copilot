@@ -1198,7 +1198,7 @@
           {
             "document": "CONTEXT.md",
             "section": "Service (Service Description)",
-            "quote": "Limits: max 15 kg, max 80x80x60 cm. Forbidden: Dangerous Goods category 2."
+            "quote": "Limits: max 15 kg, max 80x80x60 cm. Forbidden: ADR class 2 (gases)."
           },
           {
             "document": "CONTEXT.md",
@@ -2491,7 +2491,7 @@
         },
         {
           "region": "All lanes",
-          "band": "Dangerous Goods Category 2",
+          "band": "ADR class 2 (gases)",
           "price_eur": null,
           "cost_eur": null,
           "status": "not served",

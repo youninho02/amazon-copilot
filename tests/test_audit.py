@@ -59,7 +59,7 @@ def test_export_hold_requires_applicable_classification_for_all_flagged_goods():
     hypothetical = note("2026-11-20", "All offered SKUs are Category 1?")
     assert dangerous_goods_export_hold([inquiry, hypothetical])
     forbidden = note("2026-11-20", "The lithium batteries are classified as Category 2.")
-    assert "Category 2" in dangerous_goods_export_hold([inquiry, forbidden])
+    assert "ADR class 2" in dangerous_goods_export_hold([inquiry, forbidden])
     newer_question = note("2026-11-21", "Some of the aerosols remain unclassified.")
     assert dangerous_goods_export_hold([inquiry, full_clearance, newer_question])
     assert dangerous_goods_export_hold([note("2026-11-18", "The pilot includes shirts and trousers.")]) is None

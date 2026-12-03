@@ -198,7 +198,7 @@ The raw packs and their offline snapshots returned the same source-triggered fla
 | T32 | Partial | Text and pricing assumptions flag year-two forecast and indexation. The displayed contract value extrapolates year one at constant terms. |
 | T33 | Prompt | Template/penalty wording makes the draft status and questions visible. The app does not check document completeness or model penalties. |
 | T34 | Prompt | Click & Collect wording asks whether the denominator excludes it. The model makes no unsupported volume deduction. |
-| T35 | Partial | Electronics or aerosol wording prompts classification and packaging checks. Unknown hazardous share leaves volume and pricing unchanged, and the draft can still be exported. Category 2 is explicitly excluded. |
+| T35 | Partial | Electronics or aerosol wording prompts classification and packaging checks. Unknown hazardous share leaves volume and pricing unchanged, and the draft can still be exported. ADR class 2 (gases) is explicitly excluded. |
 | T36 | Prompt | Claims wording prompts a choice between safe-place evidence and recipient verification. No per-parcel eligibility or need is inferred. |
 | T37 | Prompt | CET clock wording triggers the confirmation question. The code does not systematically select between both tender IDs or resolve the time zone. |
 | T38 | Rule | Pink Papaya has the cited **ASSUMPTION · likely**, with a question. Exact phrase matching supplies that fallback, so differently worded signals may remain unknown. |

@@ -9,7 +9,7 @@ from copilot.extract import table_rows
 
 
 _COUNT = r"\d{1,3}(?:[, ]\d{3})+|\d+"
-_PERIOD = {"daily": "day", "monthly": "month", "quarterly": "quarter", "annual": "year", "yearly": "year"}
+_PERIOD = {"daily": "day", "weekly": "week", "monthly": "month", "quarterly": "quarter", "annual": "year", "yearly": "year"}
 _DAYS = {"day": 1, "week": 7, "month": 365 / 12, "quarter": 365 / 4, "year": 365}
 _MONTHS = {name.casefold(): index for index, name in enumerate(month_name) if name}
 _MONTH = "|".join(_MONTHS)
@@ -33,7 +33,10 @@ _TARGET = re.compile(
     r"\s+per\s+(?:(?:forward|outbound)\s+)?(parcel|order)\b", re.I,
 )
 _WEIGHT_CAP = re.compile(r"\b(?:maximum (?:packed |parcel )?weight(?: is| of)?|all (?:packed )?parcels (?:are|weigh) (?:up to|under|below))\s+(\d+(?:[.,]\d+)?)\s*(kg|g)\b", re.I)
-_DIMENSION_CAP = re.compile(r"\b(?:maximum (?:packed |carton )?dimensions|all (?:packed )?parcels are within)\b", re.I)
+_DIMENSION_CAP = re.compile(
+    r"\b(?:maximum (?:packed |carton )?dimensions|(?:all|every) (?:packed )?(?:parcel|carton|box)(?:s)? "
+    r"(?:are within|fits? (?:within|in)|measure)|todas las cajas (?:son de|miden))\b", re.I,
+)
 
 
 def _count(text):
@@ -99,40 +102,77 @@ def _limits(text):
     return kg, _oversize_carton(dims)
 
 
-def _rows_from_table(chunks):
+def _count_tables(chunks):
     for chunk in chunks:
         table = table_rows(chunk)
-        if not table:
-            continue
-        header = table[0][0]
-        columns = [i for i, key in enumerate(header) if re.search(
-            r"\b(?:(?:annual|yearly|quarterly|monthly|daily|20\d\d)\s+parcels?|"
-            r"parcels?\s*(?:per|/)\s*(?:day|week|month|quarter|year))\b", key, re.I)]
-        if len(columns) != 1 or not re.fullmatch(r"lot|destination|region|lane|group", header[0].strip(), re.I):
-            continue
-        col = columns[0]
-        year = re.search(r"\b(20\d\d)\b", header[col])
-        period = "year" if year else next((value for name, value in _PERIOD.items() if name in header[col].lower()), None)
-        if not period and (unit := re.search(r"(?:per|/)\s*(day|week|month|quarter|year)\b", header[col], re.I)):
-            period = unit[1].lower()
-        if not period:
-            continue
-        lots = header[0].strip().lower() == "lot"
-        rows, stated_total = [], None
-        for row, quote in table[1:]:
-            if len(row) <= col or not re.fullmatch(_COUNT, row[col].strip()):
-                break
-            amount = _count(row[col])
-            if row[0].strip().lower() == "total":
-                stated_total = amount
+        for start, (header, header_quote) in enumerate(table):
+            if not header:
                 continue
-            label = " ".join(cell for i, cell in enumerate(row) if i != col and i != 0) if lots else row[0]
-            rows.append({"name": f"Lot {row[0]}" if lots else label, "description": label, "count": amount,
-                         "source": _source(chunk, quote, "Lot or destination count")})
-        else:
-            if len(rows) >= 2 and (stated_total is None or sum(item["count"] for item in rows) == stated_total):
-                return rows, period, int(year[1]) if year else None, lots, [_source(chunk, table[0][1], "Count and period units")]
-    return None
+            kind = header[0].strip().casefold()
+            if not re.fullmatch(r"lot|destination|region|lane|group|flow|weight(?: band)?(?: \(kg\))?", kind):
+                continue
+            for col, cell in enumerate(header[1:], 1):
+                year = re.search(r"\b(20\d\d)\b.*\bparcels?\b", cell, re.I)
+                unit = re.search(r"\bparcels?\s*(?:per|/)\s*(day|week|month|quarter|year)\b", cell, re.I)
+                period = "year" if year else unit[1].lower() if unit else next(
+                    (value for label, value in _PERIOD.items() if re.search(rf"\b{label}\s+parcels?\b", cell, re.I)), None)
+                if not period:
+                    continue
+                rows, stated_total = [], None
+                for row, quote in table[start + 1:]:
+                    if row and all(re.fullmatch(r":?-{3,}:?", cell.strip()) for cell in row):
+                        continue
+                    if len(row) != len(header) or not re.fullmatch(_COUNT, row[col].strip("* ").strip()):
+                        break
+                    amount = _count(row[col].strip("* ").strip())
+                    label = row[0].strip("* ").strip()
+                    if label.casefold() == "total":
+                        stated_total = amount
+                        break
+                    description = " ".join(cell for i, cell in enumerate(row) if i not in (0, col)) if kind == "lot" else label
+                    rows.append({"name": f"Lot {label}" if kind == "lot" else label, "description": description,
+                                 "count": amount, "source": _source(chunk, quote, "Parcel count")})
+                total = sum(row["count"] for row in rows)
+                if total and (stated_total is None or total == stated_total):
+                    yield kind, rows, period, int(year[1]) if year else None, _source(chunk, header_quote, "Count and period units")
+
+
+def _rows_from_table(chunks):
+    return next(((rows, period, year, kind == "lot", [header])
+                 for kind, rows, period, year, header in _count_tables(chunks)
+                 if not kind.startswith("weight") and len(rows) >= 2), None)
+
+
+def supplement_count_mixes(profile, chunks):
+    """Convert matched count tables to sourced marginals, retaining their denominators."""
+    from copilot.extract import DailyVolume, Fact, ReportedFact, Share
+
+    tables = list(_count_tables(chunks))
+    for kind, regions, period, _, header in tables:
+        if kind not in {"destination", "region", "lane"}:
+            continue
+        count = sum(row["count"] for row in regions)
+        weight = next(((rows, source) for typ, rows, unit, _, source in tables
+                       if typ.startswith("weight") and unit == period and sum(row["count"] for row in rows) == count), None)
+        if not weight:
+            continue
+        def fact(row):
+            cite = row["source"]
+            return Fact[Share](value=Share(label=row["name"], share_pct=row["count"] * 100 / count),
+                               source_doc=cite["document"], source_section=cite["section"], quote=cite["quote"],
+                               status="derived", confidence="high", follow_up_question=None)
+        days = _DAYS[period]
+        summary = f"{count:,} parcels/{period} ÷ {days:g} calendar days = {count / days:,.0f} parcels/day. Each share is its row count divided by {count:,}."
+        original = profile.daily_volume_total
+        daily = ReportedFact[DailyVolume](value=DailyVolume(point=count / days, low=None, high=None, conversion=summary),
+                                         source_doc=header["document"], source_section=header["section"], quote=header["quote"],
+                                         status="derived", confidence="high", follow_up_question=None,
+                                         alternatives=original.alternatives)
+        rows, weight_header = weight
+        evidence = [header, weight_header, *(row["source"] for row in regions + rows)]
+        return profile.model_copy(update={"geo_split": list(map(fact, regions)), "weight_mix": list(map(fact, rows)),
+                                          "daily_volume_total": daily}), evidence
+    return profile, []
 
 
 def _rows_from_prose(lines):
@@ -348,4 +388,10 @@ def counted_scope(scope, chunks):
                       "service_fit": low / (base_count + (separate[0] if separate else 0)), "oversized_share": unmeasured / base_count,
                       "weight_mix": weight_mix, "balearic_share": balance, "assumption_questions": questions, "apparel_proxy": False},
     })
+    if pilot and unmeasured:
+        scope["required_client_questions"] = [
+            "Can you share packed carton dimensions and weights for the unmeasured products by destination lane?",
+            "What was the biggest dispatch day, and how many parcels went out?",
+            "What is the planned API implementation date for the pilot?",
+        ]
     return scope

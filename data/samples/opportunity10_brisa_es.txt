@@ -1,0 +1,23 @@
+Asunto: Propuesta de entrega a domicilio — Moda Brisa
+Correspondencia ficticia para el ejercicio académico.
+
+Fecha: lun, 30 nov 2026 11:20:00 +0100
+De: Carmen Ruiz, Directora de Operaciones, Moda Brisa
+Para: Equipo comercial
+
+Hola,
+
+Somos una marca de moda online con almacén en Sevilla. Enviamos unos 1.700 paquetes al día, todos a domicilio de clientes particulares (B2B: 0%).
+
+Reparto por destino (últimos tres meses): Península 88%, Canarias 9%, Baleares 3%.
+
+Pesos: 0–0,5 kg: 50%; 0,5–1 kg: 30%; 1–2 kg: 20%. Todas las cajas son de 40 × 30 × 10 cm como máximo.
+
+Nuestro gran problema es la campaña de Navidad y las rebajas: el año pasado nuestro transportista colapsó y tardó hasta 6 días en entregar. Para nosotros es un 5 sobre 5. También necesitamos entregas en fin de semana.
+
+Alrededor del 20% de los pedidos se devuelven y querríamos que el mismo operador gestionara las devoluciones, aunque podemos mantener las devoluciones con nuestro operador actual si hace falta.
+
+Podéis presentar una oferta solo para parte de los destinos.
+
+Un saludo,
+Carmen

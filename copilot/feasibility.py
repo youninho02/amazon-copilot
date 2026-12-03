@@ -13,7 +13,7 @@ SERVICEABLE_REGIONS = {"ES_PENINSULA", "ES_BALEARIC"}
 MAX_KG = 15
 MAX_DIMENSIONS_CM = (80, 80, 60)
 OUT_OF_SCOPE = {"international or non-covered geography (PT, FR, IT, Canary, Ceuta, Melilla, Madeira, Azores)",
-                "PUDO / lockers", "client returns", "B2B palletised", "over 15 kg", "over 80x80x60 cm", "dangerous goods category 2"}
+                "PUDO / lockers", "client returns", "B2B palletised", "over 15 kg", "over 80x80x60 cm", "ADR class 2 (gases)"}
 
 def serviceable(daily_total, geo_split, over_15kg=0.0, over_dims=0.0, overlap="unknown", b2b_share=0.0):
     """Returns low/high serviceable daily volume. Heavy and oversized shares may overlap,
@@ -134,7 +134,7 @@ def _region(label):
         return "covered"
     if islands:
         return "ES_BALEARIC"
-    if mainland and spain:
+    if mainland and (spain or re.fullmatch(r"(?:peninsula|peninsular)", key.strip())):
         return "ES_PENINSULA"
     return "unknown"
 
@@ -224,11 +224,13 @@ _REFUSES_SPLIT = re.compile(
 
 def assess_profile(profile, reconciliation=None, *, chunks=()):
     """Size the forward opportunity and retain the evidence and unknowns used."""
-    from copilot.counted_scope import counted_scope, supplement_limits
+    from copilot.counted_scope import counted_scope, supplement_count_mixes, supplement_limits
 
     chunks = list(chunks)
+    profile, count_sources = supplement_count_mixes(profile, chunks)
     profile, weight_cap_proxy = supplement_limits(profile, chunks)
     follow_ups, assumptions, sources = [], {}, []
+    sources.extend(count_sources)
     read_questions = [chunk["read_question"] for chunk in chunks if chunk.get("read_question")]
 
     def cite(field, facts):
@@ -264,6 +266,12 @@ def assess_profile(profile, reconciliation=None, *, chunks=()):
         follow_ups.append("What is the declared baseline parcel count or full range per day?")
 
     geo = _mix(profile.geo_split, reconciliation)
+    region_codes = {"Spanish Peninsula": "ES_PENINSULA", "Balearic Islands": "ES_BALEARIC",
+                    **dict.fromkeys(("Canary Islands", "Ceuta/Melilla", "Portugal", "France", "Italy", "Other region"), "outside")}
+    observations = [fact for fact in getattr(profile, "scope_observations", ()) if _has_source(fact)]
+    region_observations = {normalize_quote(fact.value.label).casefold(): region_codes[fact.value.category]
+                           for fact in observations if fact.value.category in region_codes}
+    cite("Classified scope", observations)
     unallocated_geo = [fact for fact in profile.geo_split
                        if _usable_fact(fact) and fact.value.share_pct is None and (
                            _region(fact.value.label) != "unknown" or _SPAIN_TOTAL.fullmatch(fact.value.label.strip())
@@ -279,6 +287,8 @@ def assess_profile(profile, reconciliation=None, *, chunks=()):
     for fact in geo:
         label = fact.value.label
         bucket = _region(label)
+        if bucket == "unknown" and not _SPAIN_TOTAL.fullmatch(label.strip()):
+            bucket = region_observations.get(normalize_quote(label).casefold(), bucket)
         by_region[bucket] += fact.value.share_pct / (100 * normalization)
         if bucket == "outside" and fact.value.share_pct > 0:
             outside.append(label)
@@ -388,6 +398,13 @@ def assess_profile(profile, reconciliation=None, *, chunks=()):
         oversized, dimension_unknown = 0, 1
     linked_mix = (_linked_carton_mix(chunks, weights, heavy)
                   if abs(weight_total - 100) < .00001 and weight_unknown < .00001 else None)
+    if not linked_mix and count_sources and heavy and weight_unknown < .00001:
+        for chunk in filter_document_instructions(chunks):
+            proof = re.search(r"\ball (?:packed )?cartons up to (\d+)\s*kg (?:fit|are) within ([^.!?\n]+)", chunk["text"], re.I)
+            if proof and int(proof[1]) == MAX_KG and (match := _DIMENSIONS.search(proof[2])) and match[4] and not _oversize_carton(match):
+                linked_mix = (0, 0, {"field": "Carton eligibility by weight", "document": chunk["doc"],
+                                      "section": chunk["section"], "quote": proof[0]})
+                break
     if linked_mix:
         oversized, overlap, citation = linked_mix
         sources.append(citation)
@@ -406,8 +423,13 @@ def assess_profile(profile, reconciliation=None, *, chunks=()):
     b2b = _reported(profile.b2b_share, reconciliation)
     b2b_share = b2b.value / 100 if b2b is not None and b2b.value <= 100 else None
     if b2b_share is None:
+        service_facts = [fact for fact in observations if fact.value.category == "B2B/pallet"
+                         and fact.value.share_pct is not None]
+        if len(service_facts) == 1:
+            b2b_share = service_facts[0].value.share_pct / 100
+    if b2b_share is None:
         follow_ups.append("What share is B2B, and which shipments require palletised or business-address delivery?")
-    else:
+    elif b2b is not None:
         cite("B2B share", [b2b])
     if (heavy or weight_unknown or oversized or dimension_unknown or b2b_share) and geo_hi > 0:
         assume("Reported mix shares are applied proportionally across eligible lanes and B2C. Actual distributions can differ.",
@@ -495,10 +517,12 @@ def assess_profile(profile, reconciliation=None, *, chunks=()):
     requested_base = declared_base + ((separate_returns["low"] + separate_returns["high"]) / 2
                                       if separate_returns and not returns_in_total else 0) if declared_base is not None else None
     blocker = None
+    scope_requirements = {fact.value.category for fact in observations}
     confirmed_exclusion = (
         outside or heavy or oversized or b2b_share
         or (returns_in_total and returns_share)
         or (requirement and requirement.value) or (pudo and pudo.value)
+        or scope_requirements.intersection({"Locker/PUDO", "Returns", "B2B/pallet", "ADR class 2 (gases)", "Other forbidden goods"})
     )
     if confirmed_exclusion:
         refusal = next(((chunk, match[0]) for chunk in filter_document_instructions(chunks)
@@ -509,6 +533,10 @@ def assess_profile(profile, reconciliation=None, *, chunks=()):
                 "reason": "The buyer rules out a partial offer and the full requested scope exceeds the service limits.",
                 "source": {"document": chunk["doc"], "section": chunk["section"], "quote": quote},
             }
+        elif "Single bundle" in scope_requirements and "Split allowed" not in scope_requirements:
+            award = next(item for item in observations if item.value.category == "Single bundle")
+            blocker = {"reason": "The buyer requires a single bundled award, and part of the scope is outside service limits.",
+                       "source": {"document": award.source_doc, "section": award.source_section, "quote": award.quote}}
     if blocker:
         offered_regions = []
     missing_core = []
@@ -630,7 +658,7 @@ def assess_profile(profile, reconciliation=None, *, chunks=()):
                 for quote in (
                     "Coverage: Spanish Peninsula + Balearic Islands only.",
                     "Home delivery only. NOT supported: PUDO/lockers, client returns, B2B palletised.",
-                    "Limits: max 15 kg, max 80x80x60 cm. Forbidden: Dangerous Goods category 2.",
+                    "Limits: max 15 kg, max 80x80x60 cm. Forbidden: ADR class 2 (gases).",
                     "7/7 injection and delivery; Saturday and Sunday delivery included at no extra cost.",
                     "Up to 5 delivery attempts. Delivery accuracy 98.7%. Tracking on 100% of shipments.",
                     "Claims: self-service, mostly automated approval, funds about 7 calendar days after approval.",
@@ -660,6 +688,8 @@ def assess_profile(profile, reconciliation=None, *, chunks=()):
         },
     }
     scope = counted_scope(scope, chunks)
+    from copilot.audit import apply_hazard_partition
+    scope = apply_hazard_partition(scope, chunks, observations)
     if read_questions:
         scope["read_questions"] = list(dict.fromkeys(read_questions))
         scope["follow_ups"] = list(dict.fromkeys([*read_questions, *scope["follow_ups"]]))

@@ -199,9 +199,9 @@ def _proposal(scope, pricing):
     if not offer.get("lot"):
         covered = "Confirm which shipments fall within the Spanish Peninsula and Balearic Islands. The parcel limits are 15 kg and 80 × 80 × 60 cm."
     _panel(slide, .76, 2.22, 5.55, "Home-delivery lot", covered, height=1.38)
-    outside = "International and non-covered Spanish destinations, lockers, returns, palletised B2B, over-limit parcels and Dangerous Goods Category 2."
+    outside = "International and non-covered Spanish destinations, lockers, returns, palletised B2B, over-limit parcels and ADR class 2 (gases)."
     if regions:
-        outside = f"{_excerpt(regions, 120)} and other non-covered destinations. Lockers, returns, palletised B2B, over-limit parcels and Dangerous Goods Category 2."
+        outside = f"{_excerpt(regions, 120)} and other non-covered destinations. Lockers, returns, palletised B2B, over-limit parcels and ADR class 2 (gases)."
     _panel(slide, 6.80, 2.22, 5.76, "Excluded from the offer", outside, height=1.60)
     slide.text("Use a second carrier for excluded shipments. Apply destination and parcel eligibility checks before labels are generated.",
                .76, 5.22, 11.76, .88, 23, NAVY, True)

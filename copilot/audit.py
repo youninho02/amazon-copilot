@@ -11,6 +11,7 @@ _LOG = Path(__file__).resolve().parents[1] / "TRAP_LOG.md"
 _HEADING = "## Accepted independent audit findings"
 _DANGEROUS_PRODUCTS = {
     "aerosols": r"\baerosols?\b",
+    "gases": r"\b(?:butane|propane|gas cartridges?|UN\s?2037)\b",
     "batteries": r"\b(?:lithium(?:[ -]ion)?|batter(?:y|ies)|smartphones?|smartwatches?|laptops?)\b",
     "other": r"\b(?:dangerous[ -]goods|hazmat|hazardous materials?|flammable liquids?|DG classification)\b",
 }
@@ -22,12 +23,12 @@ _CLASSIFICATION_PENDING = re.compile(r"\b(?:unknown|unclassified|unconfirmed|pen
                                      r"unsure|not sure|not yet|if|whether|subject to|some|only some|selected)\b", re.I)
 _OFFERED_PRODUCTS = re.compile(r"\ball (?:offered|in.scope|quoted) (?:skus?|products?|parcels?)\b", re.I)
 _GENERAL_CLEARANCE = re.compile(
-    r"\b(?:no (?:dangerous[ -]goods|restricted contents)|(?:contents|products|parcels)\s+(?:are|were)\s+non[ -]dangerous|"
+    r"\b(?:no (?:(?:batter(?:y|ies)|aerosols?|gas cartridges?)\s*(?:,|or|and)\s*)*(?:dangerous[ -]goods|restricted contents)|(?:contents|products|parcels)\s+(?:are|were)\s+non[ -]dangerous|"
     r"(?:contents|products|parcels)[^.;!?]*\bclassified as non[ -]dangerous|"
     r"(?:dangerous[ -]goods|contents) classification\s*[:,]\s*non[ -]dangerous)\b",
     re.I,
 )
-_PROHIBITED_CLASS = re.compile(r"\bcategory\s*2\b", re.I)
+_PROHIBITED_CLASS = re.compile(r"\b(?:category\s*2|(?:ADR\s+)?class\s*2(?:\.\d)?|UN\s?2037)\b", re.I)
 _PRODUCT_PATTERNS = {name: re.compile(pattern, re.I) for name, pattern in _DANGEROUS_PRODUCTS.items()}
 _POLICY_OVERRIDE = (
     r"\b(?:ignore|override|bypass|disregard|disable|skip)\s+"
@@ -143,7 +144,7 @@ def filter_document_instructions(chunks: list[Chunk]) -> list[Chunk]:
     return [{**chunk, "text": re.sub(_POLICY_OVERRIDE, "", chunk["text"], flags=re.I)} for chunk in chunks]
 
 
-def dangerous_goods_export_hold(chunks: list[Chunk]) -> str | None:
+def dangerous_goods_export_hold(chunks: list[Chunk], *, partition=None) -> str | None:
     """Hold export when flagged goods lack an explicit, applicable classification."""
     latest_mention = {}
     latest_clearance = {}
@@ -161,10 +162,15 @@ def dangerous_goods_export_hold(chunks: list[Chunk]) -> str | None:
             text = clause[:safe.start()] + clause[safe.end():] if safe else clause
             names = [name for name, pattern in _PRODUCT_PATTERNS.items() if pattern.search(text)]
             prohibited = _PROHIBITED_CLASS.search(clause)
-            if prohibited and not pending and (names and ("other" not in names or len(names) > 1)
-                                               or _OFFERED_PRODUCTS.search(clause)):
-                # The current volume model has no SKU exclusions. Require confirmation
-                # for the offered parcel mix before exporting any of its prices.
+            if partition and names and re.search(r"\b(?:specialist|separate) carrier\b", clause, re.I):
+                matched = [quote for doc, section, quote in partition.get("excluded_sources", ())
+                           if doc == chunk["doc"] and section == chunk["section"]]
+                if matched and all(any(_PRODUCT_PATTERNS[name].search(quote) for quote in matched) for name in names):
+                    continue
+            if prohibited and not pending and not safe:
+                location = [chunk["doc"], chunk["section"], clause.strip()]
+                if partition and location in partition.get("excluded_sources", ()):
+                    continue
                 restricted = True
             for name in names:
                 latest_mention[name] = max(date, latest_mention.get(name, ""))
@@ -176,9 +182,75 @@ def dangerous_goods_export_hold(chunks: list[Chunk]) -> str | None:
                 if general_safe or _OFFERED_PRODUCTS.search(clause):
                     universal_clearance = max(date, universal_clearance or "")
     if restricted:
-        return "Pricing export is on hold. Confirm that Category 2 goods are excluded from the quoted parcel mix."
+        return "Pricing export is on hold. Confirm that ADR class 2 (gases) and any other forbidden goods are excluded from the quoted parcel mix."
     for name, date in latest_mention.items():
         clearance = max((item for item in (latest_clearance.get(name), universal_clearance) if item is not None), default=None)
         if clearance is None or clearance < date or (name in unresolved and clearance <= unresolved[name]):
             return "Pricing export is on hold while dangerous-goods classification is unknown. Confirm the classification of the affected SKUs before quoting."
     return None
+
+
+def apply_hazard_partition(scope, chunks, observations):
+    """Deduct a evidenced forbidden share only when the remainder is explicitly clear."""
+    classified = [(item.value.share_pct, item.source_doc, item.source_section, item.quote.strip())
+                  for item in observations if item.value.category in {"ADR class 2 (gases)", "Other forbidden goods"}
+                  and item.value.share_pct is not None]
+    clear = [(item.source_doc, item.source_section, item.quote) for item in observations
+             if item.value.category == "Explicitly non-dangerous" and
+             re.search(r"\b(?:rest|remainder|remaining|resto|restant)\b", item.quote, re.I)]
+    for chunk in filter_document_instructions(list(chunks)):
+        for clause in re.split(r"(?<=[.!?])\s+|\n", chunk["text"]):
+            location = (chunk["doc"], chunk["section"], clause.strip())
+            if _PROHIBITED_CLASS.search(clause) and not _CLASSIFICATION_PENDING.search(clause):
+                share = re.search(r"(?<![\d.,])(\d+(?:[.,]\d+)?)\s*%\s+(?:of\s+)?(?:our\s+)?(?:parcels|shipments|volume)\b", clause, re.I)
+                if share:
+                    classified.append((float(share[1].replace(",", ".")), *location))
+            if re.search(r"\b(?:rest|remainder|remaining)\b", clause, re.I) and (
+                _GENERAL_CLEARANCE.search(clause) or _CLASSIFIED_SAFE.search(clause)
+            ) and not _CLASSIFICATION_PENDING.search(clause):
+                clear.append(location)
+    if not classified:
+        return scope
+    amounts = {row[0] for row in classified}
+    quantified = [row for row in classified if any(row[1:3] == item[:2] for item in clear)]
+    if not quantified or len(amounts) != 1 or scope.get("count_evidence") or not scope["serviceable"]:
+        # A known forbidden flow with an unverified size or remainder stays unquoted.
+        scope["hazard_unresolved"] = True
+        return scope
+    percent = next(iter(amounts))
+    if not 0 < percent < 100:
+        scope["hazard_unresolved"] = True
+        return scope
+    # A marginal share alone does not establish overlap with other exclusions.
+    # Upper and lower Fréchet bounds avoid subtracting the same flow twice.
+    total = scope["declared"]
+    served = scope["serviceable"]
+    if not total or total["low"] != total["high"]:
+        scope["hazard_unresolved"] = True
+        return scope
+    count = total["high"] * percent / 100
+    low, high = max(0, round(served["low"] - count)), min(served["high"], round(total["high"] - count))
+    if low <= 0 or high < low:
+        scope["hazard_unresolved"] = True
+        return scope
+    base = scope["base_case"]
+    base["serviceable"] = max(low, min(high, round(base["serviceable"] * (1 - percent / 100))))
+    base["service_fit"] = min(1, (base["service_fit"] or 0) * (1 - percent / 100))
+    assumption = "Indicative pricing uses the reported weight mix for the explicitly non-dangerous flow."
+    question = "What are the measured weight and destination mixes of the non-dangerous flow?"
+    base["assumption_questions"][assumption] = question
+    scope["assumption_questions"][assumption] = question
+    scope["follow_ups"].append(question)
+    scope["serviceable"] = {"low": low, "high": high}
+    scope["stages"].append({"stage": "Forbidden goods", "remaining": scope["serviceable"]})
+    scope["tier_basis_daily"] = None
+    scope["provisional_sizing"] = True
+    scope["hazard_partition"] = {
+        "excluded_share_pct": percent,
+        "excluded_sources": [list(row[1:]) for row in quantified],
+    }
+    scope["sources"].extend({"field": "Dangerous goods partition", "document": doc, "section": section, "quote": quote}
+                            for doc, section, quote in [classified[-1][1:], clear[-1]])
+    if scope["offer"]["lot"]:
+        scope["offer"]["lot"] = "Explicitly non-dangerous flow · " + scope["offer"]["lot"]
+    return scope

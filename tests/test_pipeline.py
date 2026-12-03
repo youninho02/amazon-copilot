@@ -90,7 +90,8 @@ def test_pipeline_keeps_multiple_uploads_and_restores_the_original_analysis(monk
         assert app.session_state.opportunity_strategy[1].verdict == "NURTURE"
         decision = next(tab for tab in app.tabs if tab.label == "Decision")
         for label in ("Opportunity score", "Win probability", "Risk score"):
-            assert next(item.value for item in decision.metric if item.label == label) == "Not enough data"
+            assert any(item.value == f"**{label}**" for item in decision.markdown)
+        assert sum(item.value == "Not enough data" for item in decision.markdown) == 3
         assert not any(item.value == "Opportunity score breakdown" for item in decision.subheader)
 
     app.session_state.workspace_tab = "Pipeline"
@@ -116,7 +117,7 @@ def test_pipeline_ranks_only_active_opportunities_and_displays_blocker(monkeypat
     active = _row("Active", {"low": 10, "high": 20}, {"low": .5, "high": .6}, .2)
     blocked = _row("Blocked", {"low": 1000, "high": 2000}, {"low": .5, "high": .6}, .2)
     nurture = _row("Qualification", {"low": 100, "high": 200}, {"low": .5, "high": .6}, .2)
-    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=45)
+    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=45).run()
     app.session_state.workspace_tab = "Pipeline"
     app.session_state.pipeline_entries = {
         "active": active, "blocked": {**blocked, "verdict": "NO-GO", "blocker": "Buyer rejects a split award."},

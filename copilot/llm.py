@@ -19,6 +19,7 @@ from streamlit.errors import StreamlitSecretNotFoundError
 _DEFAULT_MODEL = "gemini-3.5-flash-lite"
 _CACHE_DIR = Path(__file__).resolve().parents[1] / "data" / "cache"
 _PLACEHOLDER = "PASTE_KEY_HERE"
+_CACHE_VERSION = 3
 ResponseModel = TypeVar("ResponseModel", bound=BaseModel)
 
 
@@ -157,7 +158,8 @@ def generate_structured(
     if len(batches) > 1:
         config["system_instruction"] += "\nOnly return the fields in this request schema."
     fingerprint = json.dumps(
-        {"provider": "gemini", "model": model, "input": input_text, "config": config, "schemas": batches},
+        {"version": _CACHE_VERSION, "provider": "gemini", "model": model, "input": input_text,
+         "config": config, "schemas": batches},
         sort_keys=True,
     )
     digest = hashlib.sha256(fingerprint.encode("utf-8")).hexdigest()
