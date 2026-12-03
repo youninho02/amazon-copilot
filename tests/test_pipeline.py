@@ -88,15 +88,18 @@ def test_pipeline_keeps_multiple_uploads_and_restores_the_original_analysis(monk
             next(button for button in app.button if button.label == "Analyse opportunity").click().run()
         assert not app.exception, list(app.exception)
         assert app.session_state.opportunity_strategy[1].verdict == "NURTURE"
+        decision = next(tab for tab in app.tabs if tab.label == "Decision")
+        for label in ("Opportunity score", "Win probability", "Risk score"):
+            assert next(item.value for item in decision.metric if item.label == label) == "Not enough data"
+        assert not any(item.value == "Opportunity score breakdown" for item in decision.subheader)
 
     app.session_state.workspace_tab = "Pipeline"
     app.run()
     table = next(tab for tab in app.tabs if tab.label == "Pipeline").dataframe[0].value
     assert set(table["Opportunity"]) == {"first.txt", "second.txt"}
-    assert table["Rank"].isna().all()
-    assert set(table["Expected annual contribution"]) == {"Pending"}
-    assert all(value.endswith("/100") and 0 <= int(value.removesuffix("/100")) <= 100
-               for value in table["Opportunity score"])
+    assert "Rank" not in table and "Expected annual contribution" not in table
+    pipe = next(tab for tab in app.tabs if tab.label == "Pipeline")
+    assert any(item.value == "Qualify first" for item in pipe.subheader)
 
     app.file_uploader[0].set_value([files[0]]).run()
     assert not app.exception, list(app.exception)
@@ -105,3 +108,29 @@ def test_pipeline_keeps_multiple_uploads_and_restores_the_original_analysis(monk
     strategy.assert_not_called()
     assert app.session_state.opportunity_profile is not None
     assert len(app.session_state.pipeline_entries) == 2
+
+
+def test_pipeline_ranks_only_active_opportunities_and_displays_blocker(monkeypatch):
+    from streamlit.testing.v1 import AppTest
+
+    active = _row("Active", {"low": 10, "high": 20}, {"low": .5, "high": .6}, .2)
+    blocked = _row("Blocked", {"low": 1000, "high": 2000}, {"low": .5, "high": .6}, .2)
+    nurture = _row("Qualification", {"low": 100, "high": 200}, {"low": .5, "high": .6}, .2)
+    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=45)
+    app.session_state.workspace_tab = "Pipeline"
+    app.session_state.pipeline_entries = {
+        "active": active, "blocked": {**blocked, "verdict": "NO-GO", "blocker": "Buyer rejects a split award."},
+        "nurture": {**nurture, "verdict": "NURTURE"},
+    }
+    explanation = Mock(return_value="Ranking reviewed.")
+    monkeypatch.setattr(pipeline, "explain_ranking", explanation)
+    app.run()
+    pipe = next(tab for tab in app.tabs if tab.label == "Pipeline")
+    ranking, not_pursued, qualify_first = (item.value for item in pipe.dataframe)
+    assert list(ranking["Opportunity"]) == ["Active"] and list(ranking["Rank"]) == [1]
+    assert list(not_pursued["Verdict"]) == ["NO-GO"] and list(not_pursued["Blocker"]) == ["Buyer rejects a split award."]
+    assert list(qualify_first["Opportunity"]) == ["Qualification"]
+    assert "Rank" not in not_pursued and "Rank" not in qualify_first
+    assert {"Not pursued", "Qualify first"} <= {item.value for item in pipe.subheader}
+    next(button for button in app.button if button.label == "Explain the ranking").click().run()
+    explanation.assert_called_once_with(pipeline.ranking_metrics(pipeline.rank_entries([active])))

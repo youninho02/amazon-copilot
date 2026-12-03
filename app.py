@@ -22,7 +22,7 @@ from copilot.historical import HIST, PERCENT_UNITS, load_history
 from copilot.ingest import FILE_TYPES, IngestError, ingest_file
 from copilot.llm import GeminiAuthenticationError, GeminiRateLimitError, MissingAPIKeyError, configured_model
 from copilot.pipeline import explain_ranking, rank_entries, ranking_metrics, snapshot
-from copilot.pricing import BANDS, FX_ASSUMPTION, MAX_KG, SCENARIOS, TIERS, WORKBOOK_FX, _RATIONALE, fx_sensitivity, price_opportunity
+from copilot.pricing import BANDS, FX_ASSUMPTION, GUARDRAILS, MAX_KG, SCENARIOS, TIERS, WORKBOOK_FX, _RATIONALE, fx_sensitivity, price_opportunity
 from copilot.reconcile import (
     OpportunityChecks, Reconciliation, collect_follow_up_questions, reconcile_profile, refresh_reconciliation_dates, run_checks,
 )
@@ -790,12 +790,13 @@ def _decision_tab(strategy_input, draft, score, scope, pricing, win, risk, chang
         return
 
     required = strategy_input["pricing"]["strategy_constraints"]["required_verdict"]
+    verdict = required or (draft.verdict if draft else "NURTURE")
+    missing_data = verdict == "NURTURE" and bool(scope.get("missing_core"))
     evidence = strategy_input["evidence"]
     with st.container(border=True):
         st.markdown("**Verdict**")
         if changed_by_bd:
             st.badge("changed by BD", color="orange")
-        verdict = required or (draft.verdict if draft else "NURTURE")
         st.subheader(verdict, anchor=False)
         if required == "NO-GO" and (blocker := pricing.get("bid_blocker")):
             st.warning(blocker["reason"])
@@ -810,14 +811,18 @@ def _decision_tab(strategy_input, draft, score, scope, pricing, win, risk, chang
             st.text(draft.lot)
 
         metrics = st.columns(4)
-        metrics[0].metric("Opportunity score", score_text(score["base_score"]))
-        metrics[0].caption(f"Sensitivity · {range_text(score['sensitivity'], whole, suffix='/100')}")
-        if score["indicative"]:
-            metrics[0].caption("INDICATIVE, based on assumptions")
-        metrics[1].metric("Win probability", percent(win["base_probability"]))
-        metrics[1].caption(f"Sensitivity · {_probability_label(win['probability'])}")
-        metrics[2].metric("Risk score", score_text(risk["base_score"]))
-        metrics[2].caption(f"{risk['base_level']} · Sensitivity {range_text(risk['score'], whole, suffix='/100')}")
+        if missing_data:
+            for column, label in zip(metrics, ("Opportunity score", "Win probability", "Risk score")):
+                column.metric(label, "Not enough data")
+        else:
+            metrics[0].metric("Opportunity score", score_text(score["base_score"]))
+            metrics[0].caption(f"Sensitivity · {range_text(score['sensitivity'], whole, suffix='/100')}")
+            if score["indicative"]:
+                metrics[0].caption("INDICATIVE, based on assumptions")
+            metrics[1].metric("Win probability", percent(win["base_probability"]))
+            metrics[1].caption(f"Sensitivity · {_probability_label(win['probability'])}")
+            metrics[2].metric("Risk score", score_text(risk["base_score"]))
+            metrics[2].caption(f"{risk['base_level']} · Sensitivity {range_text(risk['score'], whole, suffix='/100')}")
         recommended = draft.recommended_scenario.capitalize() if draft is not None and draft.recommended_scenario else "—"
         metrics[3].metric("Recommended scenario", recommended)
         if draft is not None:
@@ -833,8 +838,9 @@ def _decision_tab(strategy_input, draft, score, scope, pricing, win, risk, chang
             _show_evidence_text(line, evidence, citations=False)
         with st.expander("Executive summary sources"):
             _show_citations([key for line in draft.executive_summary for key in line.evidence_ids], evidence)
-    st.subheader("Opportunity score breakdown", anchor=False)
-    _show_opportunity_score(score, scope, pricing)
+    if not missing_data:
+        st.subheader("Opportunity score breakdown", anchor=False)
+        _show_opportunity_score(score, scope, pricing)
 
 
 def _show_strategy(draft, strategy_input, pricing) -> None:
@@ -874,7 +880,32 @@ def _show_pipeline(entries, current_analysis) -> None:
         st.info("Extract an opportunity profile to start the session pipeline.")
         return
 
-    rows = rank_entries(entries.values())
+    sections = {"NO-GO": [], "NURTURE": []}
+    ranking = []
+    for row in entries.values():
+        if row["verdict"] in sections:
+            sections[row["verdict"]].append(row)
+        else:
+            ranking.append(row)
+    if current_analysis:
+        _show_sources_link("Pipeline", "View current opportunity sources")
+    _show_contribution_ranking(rank_entries(ranking))
+
+    for verdict, heading in (("NO-GO", "Not pursued"), ("NURTURE", "Qualify first")):
+        if not sections[verdict]:
+            continue
+        st.subheader(heading, anchor=False)
+        st.dataframe([{
+            "Opportunity": row["name"], "Verdict": row["verdict"],
+            **({"Blocker": prose(row.get("blocker") or row["main_risk"])} if verdict == "NO-GO" else {}),
+            "Next action": prose(row["next_action"]),
+        } for row in sections[verdict]], hide_index=True)
+
+
+def _show_contribution_ranking(rows):
+    if not rows:
+        st.info("There are no opportunities in the contribution ranking yet.")
+        return
     st.caption("Expected annual contribution = balanced serviceable annual revenue × win probability × actual balanced margin. "
                "The ranking uses the base case. Indicative economics are marked and remain subject to confirmation.")
     st.dataframe([{
@@ -889,8 +920,6 @@ def _show_pipeline(entries, current_analysis) -> None:
         "Balanced margin": percent(row["margin"]) if row["margin"] is not None else "Pending",
         "Main risk": row["main_risk"], "Next action": prose(row["next_action"]),
     } for row in rows], hide_index=True, column_config={"Rank": st.column_config.NumberColumn(format="%d")})
-    if current_analysis:
-        _show_sources_link("Pipeline", "View current opportunity sources")
     metrics = ranking_metrics(rows)
     if not metrics:
         st.info("The ranking becomes available when an opportunity has balanced pricing and a win estimate.")
@@ -1255,8 +1284,18 @@ def main() -> None:
                 if strategy_input is not None:
                     company_fact = _reported(profile.company, reconciliation)
                     company = company_fact.value if company_fact is not None else (demo[0] if demo else files[0][0])
-                    entries[st.session_state.assumption_key] = snapshot(company, verdict, score, pricing, win, risk,
-                                                                        strategy=draft, scope=scope)
+                    entry = snapshot(company, verdict, score, pricing, win, risk, strategy=draft, scope=scope)
+                    if verdict == "NO-GO":
+                        blocker = pricing.get("bid_blocker")
+                        margins = [score.get("margin"), *(s["actual_margin"] for s in pricing["scenarios"].values())]
+                        threshold = GUARDRAILS["auto_no_go_below"]
+                        if blocker:
+                            entry["blocker"] = blocker["reason"]
+                        elif risk.get("auto_no_go") or any(v is not None and round(v, 12) < threshold for v in margins):
+                            entry["blocker"] = f"Actual margin is below the {percent(threshold)} automatic no-go threshold."
+                        else:
+                            entry["blocker"] = "No serviceable lot."
+                    entries[st.session_state.assumption_key] = entry
             elif label == "Feasibility":
                 _show_feasibility(scope)
             elif label == "Pricing":
