@@ -237,39 +237,62 @@ def assess_profile(profile, reconciliation=None, *, chunks=()):
 
     daily = _reported(profile.daily_volume_total, reconciliation)
     declared = None
+    volume_is_conditional = False
     if daily is not None:
         value = daily.value
         low = value.low if value.low is not None else (value.point if value.high is None else None)
         high = value.high if value.high is not None else (value.point if value.low is None else None)
         if low is not None and high is not None and low <= high:
             declared = _range(low, high)
+        elif (low is None) != (high is None) and (endpoint := low if high is None else high) > 0:
+            declared = _range(endpoint, endpoint)
+            volume_is_conditional = True
+            assume("Use the single reported volume bound as a planning scenario.",
+                   "What daily volume range and typical daily count should be used for planning?")
+        if declared is not None:
             cite("Declared parcel volume", [daily])
     if declared is None:
         follow_ups.append("What is the declared baseline parcel count or full range per day?")
 
     geo = _mix(profile.geo_split, reconciliation)
+    unallocated_geo = [fact for fact in profile.geo_split
+                       if _usable_fact(fact) and fact.value.share_pct is None and (
+                           _region(fact.value.label) != "unknown" or _SPAIN_TOTAL.fullmatch(fact.value.label.strip())
+                       )]
+    geo_total = sum(fact.value.share_pct / 100 for fact in geo)
+    geo_is_conditional = geo_total > 1.00001
+    normalization = geo_total if geo_is_conditional else 1
+    if geo_is_conditional:
+        assume("The reported geography shares exceed 100%. The planning scenario scales them proportionally.",
+               "Can you confirm the regional split and correct the shares that exceed 100% in total?")
     by_region = defaultdict(float)
     outside, unresolved = [], []
     for fact in geo:
         label = fact.value.label
         bucket = _region(label)
-        by_region[bucket] += fact.value.share_pct / 100
-        if bucket == "outside":
+        by_region[bucket] += fact.value.share_pct / (100 * normalization)
+        if bucket == "outside" and fact.value.share_pct > 0:
             outside.append(label)
         elif bucket == "unknown":
             unresolved.append(label)
-    cite("Geography", geo)
-    geo_total = sum(by_region.values())
+    outside.extend(fact.value.label for fact in unallocated_geo if _region(fact.value.label) == "outside")
+    cite("Geography", [*geo, *unallocated_geo])
+    geo_total = min(1, geo_total)
+    covered_unallocated = {
+        _region(fact.value.label) for fact in unallocated_geo
+        if _region(fact.value.label) in SERVICEABLE_REGIONS | {"covered"}
+    }
+    aggregate_spain = sum(fact.value.share_pct / (100 * normalization) for fact in geo
+                          if _region(fact.value.label) == "unknown" and _SPAIN_TOTAL.fullmatch(fact.value.label.strip()))
+    unallocated_spain = any(_SPAIN_TOTAL.fullmatch(fact.value.label.strip()) for fact in unallocated_geo)
     eligible = by_region["ES_PENINSULA"] + by_region["ES_BALEARIC"] + by_region["covered"]
-    if geo_total > 1.00001:
-        eligible, geo_hi, balearic_share = 0, 1, None
-        follow_ups.append("The reported geography shares exceed 100%. Can you confirm the regional split?")
-    else:
-        geo_hi = min(1, max(eligible, 1 - by_region["outside"]))
-        balearic_share = (
-            by_region["ES_BALEARIC"] / eligible
-            if eligible and abs(eligible - geo_hi) < .00001 and not by_region["covered"] else None
-        )
+    geo_hi = min(1, max(eligible, 1 - by_region["outside"]))
+    if not geo_total and unallocated_geo and len(outside) == len(unallocated_geo):
+        geo_hi = 0
+    balearic_share = (
+        by_region["ES_BALEARIC"] / eligible
+        if eligible and abs(eligible - geo_hi) < .00001 and not by_region["covered"] else None
+    )
     if not geo or geo_hi - eligible > .00001 or by_region["covered"]:
         follow_ups.append("Can you split the destinations into mainland Spain, Balearics, and other regions?")
 
@@ -279,10 +302,9 @@ def assess_profile(profile, reconciliation=None, *, chunks=()):
             offered_regions.append("Spanish Peninsula")
         if by_region["ES_BALEARIC"] or by_region["covered"]:
             offered_regions.append("Balearic Islands")
-    elif geo_hi > 0 and geo_total <= 1.00001 and any(
-        fact.value.share_pct > 0 and _SPAIN_TOTAL.fullmatch(fact.value.label.strip())
-        for fact in geo if _region(fact.value.label) == "unknown"
-    ):
+    elif geo_hi > 0 and (aggregate_spain or (
+        geo_total < 1 and (unallocated_spain or covered_unallocated)
+    )):
         offered_regions.append("Eligible Spain lanes, subject to destination validation")
 
     weights = _mix(profile.weight_mix, reconciliation)
@@ -294,12 +316,14 @@ def assess_profile(profile, reconciliation=None, *, chunks=()):
             f"The cited weight table totals {weight_total:g}%. The estimate scales all shares proportionally.",
             f"The weight table totals {weight_total:g}%. Can you confirm the corrected distribution?",
         )
-    weight_bands, priced_mix = [], []
+    weight_bands, priced_mix, spanning_mix = [], [], []
     heavy, weight_unknown = 0, max(0, 1 - weight_total / denominator)
     for fact in weights:
         value = fact.value
         band = weight_band(value.label)
         share = value.share_pct / denominator
+        if not share:
+            continue
         if band is not None:
             weight_bands.append((value.label, *band))
         if band is None:
@@ -308,13 +332,17 @@ def assess_profile(profile, reconciliation=None, *, chunks=()):
             heavy += share
         elif band[1] is None or band[1] > MAX_KG:
             weight_unknown += share
+            if band[1] is not None:
+                spanning_mix.append((band[0], MAX_KG, share * (MAX_KG - band[0]) / (band[1] - band[0])))
         else:
             priced_mix.append((band[0], band[1], share))
+    unallocated_weights = [fact for fact in profile.weight_mix
+                           if _usable_fact(fact) and fact.value.share_pct is None and weight_band(fact.value.label)]
     if not weight_bands:
         weight_bands = [
-            (fact.value.label, *band) for fact in profile.weight_mix
-            if _usable_fact(fact) and (band := weight_band(fact.value.label))
+            (fact.value.label, *weight_band(fact.value.label)) for fact in unallocated_weights
         ]
+        cite("Weight profile", unallocated_weights)
     if weight_unknown > .00001:
         follow_ups.append("Can you confirm the full parcel weight mix, including the share strictly above 15 kg?")
 
@@ -408,8 +436,11 @@ def assess_profile(profile, reconciliation=None, *, chunks=()):
 
     base_assumptions = {}
     declared_base = round((declared["low"] + declared["high"]) / 2) if declared is not None else None
-    if declared is not None and daily.value.point is not None and declared["low"] <= daily.value.point <= declared["high"]:
+    if declared is not None and daily.value.point and declared["low"] <= daily.value.point <= declared["high"]:
         declared_base = round(daily.value.point)
+    elif declared is not None and declared["low"] == 0 < declared["high"]:
+        declared_base = round(declared["high"])
+        base_assumptions["Plan on the positive reported endpoint of the volume range."] = "What positive daily volume is representative for planning?"
     elif declared is not None and declared["low"] != declared["high"]:
         base_assumptions["Use the midpoint of the reported daily volume range."] = "What daily volume should be used for planning?"
     geo_base = (eligible + geo_hi) / 2
@@ -417,11 +448,11 @@ def assess_profile(profile, reconciliation=None, *, chunks=()):
     b2b_base = 0 if b2b_share is None else b2b_share
     base_mix = priced_mix if weight_unknown < .00001 else []
     base_balearic = balearic_share
-    spanish_share = sum(fact.value.share_pct / 100 for fact in geo if _SPAIN_TOTAL.fullmatch(fact.value.label.strip()))
+    spanish_share = aggregate_spain
     apparel_evidence = next((
         (chunk, line.strip(), _number(match[1]) / 100) for chunk in chunks for line in chunk["text"].splitlines()
         if (match := _APPAREL_MIX.search(line)) and 50 < _number(match[1]) < 100 and re.search(r"\bhome\b", line, re.I)
-    ), None) if spanish_share and geo_total <= 1.00001 else None
+    ), None) if spanish_share else None
     if apparel_evidence:
         chunk, quote, apparel_share = apparel_evidence
         sources.append({"field": "Base-case parcel profile", "document": chunk["doc"],
@@ -441,20 +472,12 @@ def assess_profile(profile, reconciliation=None, *, chunks=()):
             base_assumptions["Assume modeled parcels with unmeasured dimensions meet the carton limit. Additional overweight or oversized parcels would reduce eligible volume."] = "Can you share the joint packed weights and dimensions for the modeled lanes?"
         if b2b_share is None:
             base_assumptions["Treat the modeled forward flow as B2C home delivery, without a palletised B2B allocation."] = "What share needs B2B or palletised delivery?"
-    else:
-        if geo_hi != eligible:
-            base_assumptions["Use the midpoint of the covered-geography bounds for planning."] = "Can you confirm the covered postcode share?"
-        if weight_unknown or dimension_unknown or (not linked_mix and heavy and oversized):
-            base_assumptions["Use the midpoint of the size-eligibility bounds when measurements or the overlap are incomplete."] = "Can you confirm the joint weight and dimension distribution?"
-        if b2b_share is None:
-            base_assumptions["Use B2C for base-case sizing when the B2B share is unknown. The sensitivity retains the full B2B uncertainty."] = "What share needs B2B or palletised delivery?"
 
-    base_serviceable = round(declared_base * geo_base * size_base * (1 - b2b_base) * forward_factor) if declared_base is not None else None
     requested_base = declared_base + ((separate_returns["low"] + separate_returns["high"]) / 2
                                       if separate_returns and not returns_in_total else 0) if declared_base is not None else None
     blocker = None
     confirmed_exclusion = (
-        by_region["outside"] or heavy or oversized or b2b_share
+        outside or heavy or oversized or b2b_share
         or (returns_in_total and returns_share)
         or (requirement and requirement.value) or (pudo and pudo.value)
     )
@@ -472,18 +495,109 @@ def assess_profile(profile, reconciliation=None, *, chunks=()):
     missing_core = []
     if declared is None:
         missing_core.append("volume")
-    if not any(weight_band(fact.value.label) for fact in weights) and not apparel_evidence:
+    if not weight_bands and not apparel_evidence:
         missing_core.append("weights")
-    if not geo or geo_total <= 0 or geo_total > 1.00001:
+    if geo_total <= 0 and not unallocated_geo:
         missing_core.append("geography")
     if missing_core:
         offered_regions = []
-    pricing_floor = serviceable_daily["low"] if serviceable_daily is not None else None
+
+    provisional_sizing = bool(
+        offered_regions and serviceable_daily and round(serviceable_daily["high"]) > 0
+        and (volume_is_conditional or geo_is_conditional or round(serviceable_daily["low"]) == 0)
+    )
+    if provisional_sizing:
+        base_assumptions["The serviceable base case and lower bound depend on the planning assumptions below."] = (
+            "Can you validate the eligible shipment mix before we quote?"
+        )
+        if not apparel_evidence:
+            geo_base = eligible
+            if not geo_base and covered_unallocated:
+                geo_base = min(geo_hi, 1 - geo_total)
+                base_assumptions["Size the unallocated volume on the named covered lanes, subject to postcode validation."] = (
+                    "What share of the unallocated parcels is for each named destination?"
+                )
+            elif not geo_base:
+                domestic = aggregate_spain + (max(0, 1 - geo_total) if unallocated_spain else 0)
+                geo_base = min(geo_hi, (1 - _DOMESTIC_POSTCODE_HOLDBACK) * domestic)
+                base_assumptions[
+                    "Hold back 2% of reported Spain volume for Canary Islands and other unverified postcodes. "
+                    "Treat the remaining unallocated Spain volume as Peninsula for planning."
+                ] = "Can you confirm the split between Peninsula, Balearics, Canary Islands, Ceuta and Melilla?"
+            if not eligible and covered_unallocated:
+                base_balearic = (float("ES_BALEARIC" in covered_unallocated)
+                                 if len(covered_unallocated) == 1 and "covered" not in covered_unallocated else None)
+            else:
+                base_balearic = by_region["ES_BALEARIC"] / geo_base if geo_base and not by_region["covered"] else None
+            base_mix = priced_mix
+            weight_fit = 1 - heavy - weight_unknown
+            if weight_fit <= 0:
+                if spanning_mix:
+                    base_mix = spanning_mix
+                    weight_fit = sum(share for _, _, share in base_mix)
+                    base_assumptions[
+                        "Spread each reported weight band that crosses 15 kg uniformly across its measured range for sizing."
+                    ] = "What share of the unresolved weight bands is at or below 15 kg?"
+                else:
+                    weight_fit = 1 - heavy
+                    base_assumptions[
+                        "Size the potential subset of unresolved weight bands subject to the 15 kg limit."
+                    ] = "What share of the unresolved weight bands is at or below 15 kg?"
+                    if len(weight_bands) == 1:
+                        _, low, high = weight_bands[0]
+                        if high is not None and high <= MAX_KG:
+                            base_mix = [(low, high, weight_fit)]
+            size_base = weight_fit - oversized
+            if linked_mix:
+                size_base = 1 - excluded_min
+            elif size_base <= 0:
+                size_base = weight_fit * (1 - oversized)
+                base_assumptions[
+                    "For planning, apply the known oversized share proportionally across weight bands to estimate their overlap."
+                ] = "Can you provide the joint weight and dimension distribution to confirm the overlap?"
+            if dimension_unknown:
+                base_assumptions[
+                    "Assume unmeasured cartons in the candidate lot meet the dimension limits."
+                ] = "What share of these cartons exceeds 80 × 80 × 60 cm?"
+            if eligible < geo_hi and eligible:
+                base_assumptions["Size the candidate lot using the confirmed covered destination share."] = (
+                    "Can you confirm the covered postcode share of the unallocated volume?"
+                )
+            if b2b_share is None:
+                base_assumptions["Treat the candidate lot as B2C for sizing."] = "What share needs B2B or palletised delivery?"
+        else:
+            weight_fit = max(size_base, 1 - heavy)
+            if 1 - min(1, heavy + oversized) == 0 < 1 - excluded_min:
+                size_base = (1 - heavy) * (1 - oversized)
+                base_assumptions["Apply the oversized share proportionally across weight bands for planning."] = (
+                    "Can you confirm the overlap between overweight and oversized parcels?"
+                )
+
+        planning_volume = declared["low"] or declared_base
+        planning_geo = planning_volume * geo_base
+        planning_size = planning_geo * size_base
+        planning_b2c = planning_size * (1 - b2b_base)
+        geography["low"] = min(geography["high"], planning_geo)
+        weighted["low"] = min(weighted["high"], planning_geo * weight_fit)
+        sized["low"] = min(sized["high"], planning_size)
+        b2c["low"] = min(b2c["high"], planning_b2c)
+        serviceable_daily["low"] = min(serviceable_daily["high"], planning_b2c * forward_factor)
+    elif not apparel_evidence:
+        if 0 < eligible < geo_hi:
+            base_assumptions["Use the midpoint of the covered-geography bounds for planning."] = "Can you confirm the covered postcode share?"
+        if excluded_max < 1 and (weight_unknown or dimension_unknown or (not linked_mix and heavy and oversized)):
+            base_assumptions["Use the midpoint of the size-eligibility bounds when measurements or the overlap are incomplete."] = "Can you confirm the joint weight and dimension distribution?"
+        if b2b_share is None:
+            base_assumptions["Use B2C for base-case sizing when the B2B share is unknown."] = "What share needs B2B or palletised delivery?"
+
+    base_serviceable = round(declared_base * geo_base * size_base * (1 - b2b_base) * forward_factor) if declared_base is not None else None
+    pricing_floor = serviceable_daily["low"] if serviceable_daily is not None and not provisional_sizing else None
     if linked_mix and pricing_floor is not None and math.isclose(pricing_floor, round(pricing_floor), rel_tol=0, abs_tol=1e-9):
         pricing_floor = round(pricing_floor)
     return {
         **({"bid_blocker": blocker} if blocker else {}),
         "missing_core": missing_core,
+        "provisional_sizing": provisional_sizing,
         "declared": rounded(declared), "conversion": daily.value.conversion if daily is not None else None,
         "geo_fit": _range(round(eligible, 6), round(geo_hi, 6)), "not_served_regions": list(dict.fromkeys(outside)),
         "unresolved_regions": list(dict.fromkeys(unresolved)),

@@ -117,3 +117,18 @@ def test_large_schema_uses_field_groups_and_validates_the_merged_reply(gemini):
         request_schema = body["generationConfig"]["responseJsonSchema"]
         assert request_schema["required"] == list(answers)[start:start + 9]
         assert set(request_schema["properties"]) == set(request_schema["required"])
+
+
+@pytest.mark.parametrize("invalid", ["", "not JSON", '{"other": 1}', "{}"])
+def test_extraction_retries_only_the_malformed_field_group(gemini, invalid):
+    responses, requests = gemini
+    fields = {f"field_{i}": i for i in range(13)}
+    schema = create_model("Extracted", **{name: (int, ...) for name in fields})
+    first, second = (dict(list(fields.items())[part]) for part in (slice(9), slice(9, None)))
+    responses.extend([_reply(json.dumps(first)), _reply(invalid), _reply(json.dumps(second))])
+
+    assert llm.generate_structured("Extract", "Source", schema).model_dump() == fields
+    assert len(requests) == 3
+    retried = json.loads(requests[-1].content)
+    assert retried["generationConfig"]["responseJsonSchema"]["required"] == list(second)
+    assert "previous response" in retried["systemInstruction"]["parts"][0]["text"]

@@ -97,21 +97,28 @@ def _schema_batches(schema: dict) -> list[dict]:
 def _request_json(client, model: str, input_text: str, config: dict, batches: list[dict]) -> str:
     combined = {}
     for batch in batches:
-        response = client.models.generate_content(
-            model=model, contents=input_text, config={**config, "response_json_schema": batch},
-        )
-        if not response.text:
-            raise RuntimeError("Gemini did not return a complete structured response.")
-        if len(batches) == 1:
-            return response.text
-
-        try:
-            part = json.loads(response.text)
-        except ValueError as error:
-            raise RuntimeError("Gemini returned invalid JSON for a field group.") from error
-        if not isinstance(part, dict) or part.keys() - batch["properties"].keys():
-            raise RuntimeError("Gemini returned unexpected fields for a field group.")
-        combined.update(part)
+        batch_config = {**config, "response_json_schema": batch}
+        for attempt in range(2):
+            if attempt:
+                batch_config["system_instruction"] += (
+                    "\nYour previous response did not match this field group's schema. "
+                    "Return the required fields only. Represent missing evidence as specified by the schema."
+                )
+            response = client.models.generate_content(model=model, contents=input_text, config=batch_config)
+            if len(batches) == 1:
+                if not response.text:
+                    raise RuntimeError("Gemini did not return a complete structured response.")
+                return response.text
+            try:
+                part = json.loads(response.text or "")
+            except ValueError:
+                continue
+            if (isinstance(part, dict) and part.keys() <= batch["properties"].keys()
+                    and part.keys() >= set(batch.get("required", ()))):
+                combined.update(part)
+                break
+        else:
+            raise RuntimeError("Gemini returned an incomplete or invalid field group after one retry.")
     return json.dumps(combined, ensure_ascii=False)
 
 

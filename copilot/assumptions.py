@@ -93,20 +93,23 @@ def provisional_verdict(scope, pricing, risk, *, score=None):
     margins = [item["actual_margin"] for item in pricing["scenarios"].values()]
     if score and score.get("margin") is not None:
         margins.append(score["margin"])
-    if pricing.get("bid_blocker") or risk.get("auto_no_go") or any(round(value, 12) < GUARDRAILS["auto_no_go_below"]
+    if scope.get("bid_blocker") or pricing.get("bid_blocker") or risk.get("auto_no_go") or any(round(value, 12) < GUARDRAILS["auto_no_go_below"]
                                                                   for value in margins):
         return "NO-GO"
     if scope.get("missing_core"):
         return "NURTURE"
-    if scope["serviceable"] is not None and scope["declared"]["low"] > 0 and scope["serviceable"]["high"] == 0:
+    if scope["serviceable"] is not None and scope["serviceable"]["high"] == 0:
         return "NO-GO"
     if scope.get("base_case", {}).get("apparel_proxy") and scope["offer"]["lot"] and pricing.get("base_case"):
         return "GO"
-    if not scope["offer"]["lot"] or not any(item["actual_margin"] >= GUARDRAILS["minimum"]
+    if "missing_core" in scope:
+        if not scope["offer"]["lot"]:
+            return "NO-GO"
+    elif not scope["offer"]["lot"] or not any(item["actual_margin"] >= GUARDRAILS["minimum"]
                                             for item in pricing["scenarios"].values()) or any(
-        rule["id"] == "deadlines" and rule["value"] for rule in risk.get("rules", ()) if "missing_core" not in scope
+        rule["id"] == "deadlines" and rule["value"] for rule in risk.get("rules", ())
     ):
         return "NURTURE"
     fit = next((rule["value"] for rule in risk.get("rules", ()) if rule["id"] == "out_of_scope"), None)
     excluded = scope.get("geo_fit", {}).get("high", 1) < 1 or scope.get("oversized_share", {}).get("low", 0) > 0
-    return "GO PARTIAL" if scope["not_served_regions"] or excluded or (fit and fit["low"] > 0) else "GO"
+    return "GO PARTIAL" if scope["not_served_regions"] or scope.get("provisional_sizing") or excluded or (fit and fit["low"] > 0) else "GO"

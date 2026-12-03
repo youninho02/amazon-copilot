@@ -243,7 +243,20 @@ def price_opportunity(scope, chunks=(), *, fx=WORKBOOK_FX):
     report = _price_scope({**scope, "tier_basis_daily": None} if missing_core else scope, chunks, fx)
     if hold := dangerous_goods_export_hold(chunks):
         report["export_hold"] = hold
-    blocker = scope.get("bid_blocker") or _buyer_price_blocker(filter_document_instructions(chunks), report["walk_away_eur"])
+    base = scope.get("base_case", {})
+    daily = base.get("serviceable")
+    indicative = not report["scenarios"]
+    base_report = report
+    if (indicative and daily and not missing_core and (base.get("apparel_proxy") or scope.get("provisional_sizing"))
+            and base["weight_mix"] and base["balearic_share"] is not None):
+        base_report = _price_scope({
+            **scope, "tier_basis_daily": daily, "serviceable": {"low": daily, "high": daily},
+            "weight_mix": base["weight_mix"], "balearic_share": base["balearic_share"],
+        }, chunks, fx)
+
+    blocker = scope.get("bid_blocker") or _buyer_price_blocker(
+        filter_document_instructions(chunks), base_report["walk_away_eur"]
+    )
     if blocker:
         report["bid_blocker"] = blocker
         hold = f"Pricing export is on hold. {blocker['reason']}"
@@ -251,15 +264,6 @@ def price_opportunity(scope, chunks=(), *, fx=WORKBOOK_FX):
     if missing_core:
         report["export_hold"] = report.get("export_hold") or "Pricing is unavailable until volume, weights and destinations are confirmed."
         return report
-    base = scope.get("base_case", {})
-    daily = base.get("serviceable")
-    indicative = not report["scenarios"]
-    base_report = report
-    if indicative and daily and base.get("apparel_proxy") and base["weight_mix"] and base["balearic_share"] is not None:
-        base_report = _price_scope({
-            **scope, "tier_basis_daily": daily, "serviceable": {"low": daily, "high": daily},
-            "weight_mix": base["weight_mix"], "balearic_share": base["balearic_share"],
-        }, chunks, fx)
 
     if daily is not None and base_report["scenarios"]:
         report["base_case"] = {

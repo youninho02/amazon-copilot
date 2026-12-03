@@ -3,6 +3,7 @@ import csv
 import pytest
 
 from copilot import extract, feasibility, pricing
+from copilot.assumptions import provisional_verdict
 from copilot.ingest import ingest_file
 from test_extract import _chunks, _fact, _mock_model
 
@@ -48,8 +49,13 @@ def test_linked_cartons_and_weights_exclude_the_same_parcels_once(monkeypatch, r
     )
     scope = feasibility.assess_profile(extract.extract_profile(chunks), chunks=chunks)
     if not remainder_stated:
-        assert scope["serviceable"] == {"low": 0, "high": 2106}
-        assert pricing.price_opportunity(scope, chunks)["scenarios"] == {}
+        assert scope["serviceable"] == {"low": 2106, "high": 2106}
+        assert scope["base_case"]["serviceable"] == 2106
+        assert scope["provisional_sizing"]
+        report = pricing.price_opportunity(scope, chunks)
+        assert report["scenarios"] == {}
+        assert report["base_case"]["indicative"]
+        assert provisional_verdict(scope, report, {"rules": []}) == "GO PARTIAL"
         return
     assert scope["serviceable"] == {"low": 2106, "high": 2106}
     assert scope["base_case"]["serviceable"] == 2106
@@ -119,7 +125,7 @@ def test_unknown_spanish_split_and_parcel_mix_block_firm_pricing(monkeypatch):
     scope = feasibility.assess_profile(profile, chunks=renamed_chunks)
     report = pricing.price_opportunity(scope, chunks)
     assert scope["geo_fit"] == {"low": 0, "high": .76}
-    assert scope["serviceable"] == {"low": 0, "high": 2888}
+    assert scope["serviceable"] == {"low": 2830, "high": 2888}
     assert report["tier"] is None and not report["scenarios"]
     assert any("weight" in step.lower() for step in scope["follow_ups"])
     assert any(cell["status"] == "pending" for cell in report["rate_card"])
@@ -138,6 +144,79 @@ def test_unknown_spanish_split_and_parcel_mix_block_firm_pricing(monkeypatch):
     wrong = report["wrong_tier_example"]
     assert wrong["declared_tier"] == "3001-4000" and wrong["serviceable_tier"] == "2001-3000"
     assert wrong["margin"] == pytest.approx(.083655, abs=1e-6) and wrong["status"] == "AUTO NO-GO"
+
+
+@pytest.mark.parametrize("detail", ["overlap", "Spain", "qualitative", "crossing weight band",
+                                    "open volume range", "conflicting shares", "ceiling", "fully ineligible"])
+def test_known_core_inputs_produce_a_conditional_lot_only_when_one_is_possible(monkeypatch, detail):
+    region = "Spain" if detail == "Spain" else "Spanish Peninsula"
+    geos = {
+        "qualitative": [(region, None)],
+        "conflicting shares": [(region, 90), ("Portugal", 30)],
+    }.get(detail, [(region, 100)])
+    weight_bands = {
+        "overlap": [("0-5 kg", 40), ("18-25 kg", 60)],
+        "qualitative": [("Under 5 kg", None)],
+        "crossing weight band": [("10-20 kg", 100)],
+    }.get(detail, [("Under 5 kg", 100)])
+    sizes = {
+        "overlap": [("90 x 60 x 50 cm", 60), ("40 x 30 x 30 cm", 40)],
+        "fully ineligible": [("100 x 90 x 80 cm", 100)],
+    }.get(detail, [])
+    volume_quote = "At least 1,000 parcels/day" if detail == "open volume range" else "1,000 parcels/day"
+    geo_quotes = [f"{label} {share}%" if share is not None else label for label, share in geos]
+    weight_quotes = [f"{label}: {share}%" if share is not None else label for label, share in weight_bands]
+    size_quotes = [f"{size}: {share}%" for size, share in sizes]
+    source = ". ".join([volume_quote, *geo_quotes, *weight_quotes, *size_quotes])
+    if detail == "ceiling":
+        source += ". Maximum bid price is €0.50 per parcel"
+    if detail != "Spain":
+        source += ". B2B 0%"
+    chunks = ingest_file("account.txt", source.encode())
+    _mock_model(
+        monkeypatch,
+        declared_volume=_reported(chunks, volume_quote, {
+            "point": None if detail == "open volume range" else 1000,
+            "low": 1000 if detail == "open volume range" else None,
+            "high": None, "scale": "units", "period": "day", "context": None,
+        }),
+        geo_split=[_fact(chunks, quote, {"label": label, "share_pct": share})
+                   for quote, (label, share) in zip(geo_quotes, geos)],
+        weight_mix=[_fact(chunks, quote, {"label": band, "share_pct": share})
+                    for quote, (band, share) in zip(weight_quotes, weight_bands)],
+        dimension_mix=[_fact(chunks, quote, {"label": size, "dimensions": size, "share_pct": share})
+                       for quote, (size, share) in zip(size_quotes, sizes)],
+        **({} if detail == "Spain" else {"b2b_share": _reported(chunks, "B2B 0%", 0)}),
+    )
+    scope = feasibility.assess_profile(extract.extract_profile(chunks), chunks=chunks)
+    report = pricing.price_opportunity(scope, chunks)
+    assert not scope["missing_core"]
+    assert not report["scenarios"]
+    verdict = provisional_verdict(scope, report, {"rules": []})
+    if detail == "fully ineligible":
+        assert scope["serviceable"] == {"low": 0, "high": 0}
+        assert scope["offer"]["lot"] is None
+        assert verdict == "NO-GO"
+        return
+    if detail == "ceiling":
+        assert report["bid_blocker"]["buyer_ceiling_eur"] == .50
+        assert report["export_hold"]
+        assert verdict == "NO-GO"
+        return
+    expected, term = {
+        "overlap": (160, "overlap"), "Spain": (980, "Canary"),
+        "qualitative": (1000, "unallocated volume"), "crossing weight band": (500, "uniformly"),
+        "open volume range": (1000, "single reported volume bound"),
+        "conflicting shares": (750, "shares exceed 100%"),
+    }[detail]
+    assert scope["provisional_sizing"]
+    assert scope["serviceable"]["low"] == scope["base_case"]["serviceable"] == expected
+    assert scope["stages"][-1]["remaining"] == scope["serviceable"]
+    assert all(row["status"] != "served" for row in report["rate_card"])
+    assert report["base_case"]["indicative"]
+    assert verdict == "GO PARTIAL"
+    assert any(term in assumption and question.endswith("?")
+               for assumption, question in scope["base_case"]["assumption_questions"].items())
 
 
 def test_wrong_tier_reaches_auto_no_go_and_all_quote_cells_keep_floor(monkeypatch):

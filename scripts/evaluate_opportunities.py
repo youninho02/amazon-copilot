@@ -36,7 +36,8 @@ CASES = (
 )
 
 
-def assess_result(case, profile, scope, pricing, win, draft, flags, *, used_template=False):
+def assess_result(case, profile, scope, pricing, win, draft, flags, *,
+                  used_template=False, reconciliation=None, score=None, risk=None):
     scenarios = pricing["scenarios"]
     verdict = draft.verdict
     if case == "Clean GO":
@@ -95,7 +96,8 @@ def evaluate(case, filename, *, as_of, history, reference, assessment=assess_res
     build_sources(chunks=chunks, original=profile, profile=profile, checks=reconciliation.checks,
                   reconciliation=reconciliation, scope=scope, pricing=pricing, win=win, score=score,
                   risk=risk, strategy=draft, evidence=payload["evidence"], audit_flags=flags)
-    return assessment(case, profile, scope, pricing, win, draft, flags, used_template=used_template)
+    return assessment(case, profile, scope, pricing, win, draft, flags, used_template=used_template,
+                      reconciliation=reconciliation, score=score, risk=risk)
 
 
 def main():

@@ -460,6 +460,8 @@ def _show_feasibility(scope) -> None:
     columns[0].metric("Declared parcels/day", range_text(scope["declared"], whole))
     base = scope["base_case"]
     columns[1].metric("Serviceable parcels/day", whole(base["serviceable"]) if base["serviceable"] is not None else "Pending")
+    if scope.get("provisional_sizing"):
+        columns[1].caption("ASSUMPTION · Confirm the eligible shipment mix before quoting.")
     if scope["serviceable"] is not None:
         columns[1].caption(f"Sensitivity · {range_text(scope['serviceable'], whole, suffix=' parcels/day')}")
     if scope["conversion"]:
