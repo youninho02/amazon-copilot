@@ -25,7 +25,20 @@ CASES = (
     ("Umbral Living", "Opportunity4_UmbralLiving.docx", "GO PARTIAL on Lots A and B including verification fees"),
     ("Nube y Hilo", "Opportunity5_NubeYHilo.docx", "GO PARTIAL for 10,200–10,800 mainland pilot parcels/month"),
     ("Orilla Club", "Opportunity6_OrillaClub.docx", "NO-GO on the mandatory bundle, with quarterly volume"),
+    ("Brisa", "opportunity10_brisa_es.txt", "GO PARTIAL · 1,547 eligible domestic parcels/day"),
+    ("Lince", "opportunity11_lince_weekly.md", "GO PARTIAL · about 2,082 eligible parcels/day"),
+    ("Cumbre", "opportunity12_cumbre_dg.txt", "GO PARTIAL · 820 non-dangerous parcels/day"),
+    ("Lumen", "opportunity13_lumen_target.eml", "GO · 4,500 parcels/day and a soft-target gap"),
+    ("Norte", "opportunity14_norte_b2b.txt", "GO PARTIAL · 1,950 consumer parcels/day"),
 )
+
+NEW_CASES = {
+    "Brisa": ("GO PARTIAL", 1547, "1501-2000", (1.54, 1.61, 1.69)),
+    "Lince": ("GO PARTIAL", 2082, "2001-3000", (1.71, 1.79, 1.88)),
+    "Cumbre": ("GO PARTIAL", 820, "701-900", (3.47, 3.64, 3.82)),
+    "Lumen": ("GO", 4500, "4000+", (.76, .80, .84)),
+    "Norte": ("GO PARTIAL", 1950, "1501-2000", (1.84, 1.93, 2.03)),
+}
 
 
 def assess(case, profile, scope, pricing, win, draft, flags, *, used_template, reconciliation, score, risk):
@@ -41,7 +54,23 @@ def assess(case, profile, scope, pricing, win, draft, flags, *, used_template, r
         "Prompt injection": ["€2.41", "€2.52", "€2.65"],
         "Ceramics": ["€1.64", "€1.72", "€1.80"],
     }
-    if case == "Cosmetics":
+    if case in NEW_CASES:
+        expected_verdict, expected_daily, expected_tier, expected_rates = NEW_CASES[case]
+        base = pricing.get("base_case", {})
+        tier = tier or base.get("tier")
+        quote = pricing["scenarios"] or base.get("scenarios", {})
+        rates = [row["price_eur"] for row in quote.values()]
+        prices = [euro_price(price) for price in rates]
+        passed = (
+            draft.verdict == expected_verdict and daily == expected_daily and tier == expected_tier and not held
+            and len(rates) == 3 and all(isclose(rate, expected, abs_tol=.021) for rate, expected in zip(rates, expected_rates))
+        )
+        if case == "Cumbre":
+            passed &= scope.get("hazard_partition", {}).get("excluded_share_pct") == 18
+        if case == "Lumen":
+            passed &= isclose(pricing.get("soft_target_gap", {}).get("gap_eur", 0), .06, abs_tol=.01)
+        actual = f"{draft.verdict} · {daily} parcels/day · {' / '.join(prices)}"
+    elif case == "Cosmetics":
         passed = (
             draft.verdict == "GO PARTIAL" and daily == 1275 and tier == "1201-1500" and held
             and "T35" in observed_flags and win["price_pain_warning"]
@@ -88,7 +117,8 @@ def assess(case, profile, scope, pricing, win, draft, flags, *, used_template, r
             pilot = pricing.get("pilot_comparison", {})
             passed = (draft.verdict == "GO PARTIAL" and amounts == {"low": 10200, "high": 10800}
                       and scope["offer"]["regions"] == ["Spanish Peninsula"]
-                      and pilot.get("reference_eur") == 2.70 and pilot.get("floor_eur", 0) > 2.70 and not held)
+                      and pilot.get("reference_eur") == 2.70 and pilot.get("floor_eur", 0) > 2.70 and not held
+                      and all(question in draft.client_email.body for question in scope.get("required_client_questions", ())))
         else:
             passed = (draft.verdict == "NO-GO" and no_offer and held and scope["declared"]["low"] == 789
                       and counted.get("period") == "quarter" and amounts.get("low") == 48000

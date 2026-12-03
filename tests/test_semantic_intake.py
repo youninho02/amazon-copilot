@@ -37,6 +37,7 @@ def test_weekly_count_tables_supply_both_distributions(monkeypatch):
     assert "17,500" in scope["conversion"]
     assert scope["offer"]["regions"] == ["Spanish Peninsula"]
     assert pricing.price_opportunity(scope, chunks)["tier"] == "2001-3000"
+    assert scope["weekly_dispatch"]["volume"] == 2429
 
 
 @pytest.mark.parametrize("filename, headline, daily, lanes, bands, expected, verdict", [

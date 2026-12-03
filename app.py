@@ -22,7 +22,7 @@ from copilot.historical import HIST, PERCENT_UNITS, load_history
 from copilot.ingest import FILE_TYPES, IngestError, ingest_file
 from copilot.llm import GeminiAuthenticationError, GeminiRateLimitError, MissingAPIKeyError, configured_model
 from copilot.pipeline import explain_ranking, rank_entries, ranking_metrics, snapshot
-from copilot.pricing import ADDONS, BANDS, FX_ASSUMPTION, GUARDRAILS, MAX_KG, SCENARIOS, TIERS, WORKBOOK_FX, _RATIONALE, fx_sensitivity, price_opportunity
+from copilot.pricing import ADDONS, BANDS, FX_ASSUMPTION, GUARDRAILS, MAX_KG, SCENARIOS, TIERS, WORKBOOK_FX, _RATIONALE, fx_sensitivity, price_opportunity, volume_tier
 from copilot.reconcile import (
     OpportunityChecks, Reconciliation, collect_follow_up_questions, reconcile_profile, refresh_reconciliation_dates, run_checks,
 )
@@ -469,6 +469,11 @@ def _show_feasibility(scope) -> None:
         columns[1].caption(f"Sensitivity · {range_text(scope['serviceable'], whole, suffix=' parcels/day')}")
     if scope["conversion"]:
         st.text(prose(scope["conversion"]))
+    if dispatch := scope.get("weekly_dispatch"):
+        st.caption(
+            f"Sensitivity at {dispatch['days']} dispatch days/week · {whole(dispatch['volume'])} parcels per dispatch day "
+            f"· tier {volume_tier(dispatch['volume'])}. Planning uses seven delivery days."
+        )
     if scope.get("read_questions"):
         st.warning("Some evidence needs clarification before a bid can be sized.")
         for question in scope["read_questions"]:

@@ -1,6 +1,6 @@
 """Normalize cited parcel counts before sizing an offer."""
 
-from calendar import month_name
+from calendar import day_name, month_name
 from datetime import date
 import re
 
@@ -13,6 +13,7 @@ _PERIOD = {"daily": "day", "weekly": "week", "monthly": "month", "quarterly": "q
 _DAYS = {"day": 1, "week": 7, "month": 365 / 12, "quarter": 365 / 4, "year": 365}
 _MONTHS = {name.casefold(): index for index, name in enumerate(month_name) if name}
 _MONTH = "|".join(_MONTHS)
+_WEEKDAY = "|".join(day_name)
 _GROUP = re.compile(
     rf"\b(?P<count>{_COUNT})\s+(?:(?:went|shipped|were sent)\s+)?to\s+(?P<label>[^,.;\n]+?)(?=\s+and\s+\d|[,.;\n]|$)",
     re.I,
@@ -175,6 +176,22 @@ def supplement_count_mixes(profile, chunks):
     return profile, []
 
 
+def weekly_dispatch_sensitivity(scope, chunks):
+    """Keep 7/7 serviceable sizing and show the buyer's dispatch-day sensitivity."""
+    conversion = scope.get("conversion") or ""
+    volume = scope.get("serviceable")
+    if "parcels/week" not in conversion or not volume or not volume["low"]:
+        return None
+    for chunk in filter_document_instructions(list(chunks)):
+        match = re.search(rf"\bdispatch(?:es)?\s+({_WEEKDAY})\s+(?:to|through)\s+({_WEEKDAY})\b", chunk["text"], re.I)
+        if match:
+            names = [name.casefold() for name in day_name]
+            days = (names.index(match[2].casefold()) - names.index(match[1].casefold())) % 7 + 1
+            return {"days": days, "volume": round(volume["low"] * 7 / days),
+                    "source": _source(chunk, match[0], "Dispatch weekdays")}
+    return None
+
+
 def _rows_from_prose(lines):
     for chunk, text in lines:
         groups = list(_GROUP.finditer(text))
@@ -268,11 +285,14 @@ def counted_scope(scope, chunks):
                     extra.append(_source(chunk, sentence, "Packed parcel limits"))
                     break
     unmeasured = 0
+    products = "unmeasured products"
     if limits:
         for chunk, line in lines:
             exception = re.search(rf"\b({_COUNT})\s+of\s+[^.!?]*?parcels\b[^.!?]*", line, re.I)
             if exception and re.search(r"\b(?:haven.t measured|not measured|unmeasured)\b", line, re.I):
                 unmeasured = _count(exception[1])
+                if group := re.search(r"\b(?:contained|included)\s+([^.;!?]+)$", exception[0], re.I):
+                    products = group[1].strip()
                 extra.append(_source(chunk, exception[0], "Unmeasured parcel group"))
                 break
     excluded, eligible = [], []
@@ -390,7 +410,7 @@ def counted_scope(scope, chunks):
     })
     if pilot and unmeasured:
         scope["required_client_questions"] = [
-            "Can you share packed carton dimensions and weights for the unmeasured products by destination lane?",
+            f"Can you share packed carton dimensions and weights for {products} by destination lane?",
             "What was the biggest dispatch day, and how many parcels went out?",
             "What is the planned API implementation date for the pilot?",
         ]

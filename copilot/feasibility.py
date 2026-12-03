@@ -224,7 +224,7 @@ _REFUSES_SPLIT = re.compile(
 
 def assess_profile(profile, reconciliation=None, *, chunks=()):
     """Size the forward opportunity and retain the evidence and unknowns used."""
-    from copilot.counted_scope import counted_scope, supplement_count_mixes, supplement_limits
+    from copilot.counted_scope import counted_scope, supplement_count_mixes, supplement_limits, weekly_dispatch_sensitivity
 
     chunks = list(chunks)
     profile, count_sources = supplement_count_mixes(profile, chunks)
@@ -690,6 +690,9 @@ def assess_profile(profile, reconciliation=None, *, chunks=()):
     scope = counted_scope(scope, chunks)
     from copilot.audit import apply_hazard_partition
     scope = apply_hazard_partition(scope, chunks, observations)
+    if dispatch := weekly_dispatch_sensitivity(scope, chunks):
+        scope["weekly_dispatch"] = dispatch
+        scope["sources"].append(dispatch["source"])
     if read_questions:
         scope["read_questions"] = list(dict.fromkeys(read_questions))
         scope["follow_ups"] = list(dict.fromkeys([*read_questions, *scope["follow_ups"]]))
