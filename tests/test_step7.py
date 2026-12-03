@@ -53,6 +53,7 @@ def test_linked_cartons_and_weights_exclude_the_same_parcels_once(monkeypatch, r
         return
     assert scope["serviceable"] == {"low": 2106, "high": 2106}
     assert scope["base_case"]["serviceable"] == 2106
+    assert scope["tier_basis_daily"] == 2106
     assert scope["oversized_share"] == {"low": .1, "high": .1}
     assert scope["stages"][2]["remaining"] == scope["stages"][3]["remaining"] == scope["serviceable"]
     assert any("90 x 60 x 50 cm" in row["quote"] and remainder in row["quote"] for row in scope["sources"])

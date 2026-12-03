@@ -478,6 +478,9 @@ def assess_profile(profile, reconciliation=None, *, chunks=()):
         missing_core.append("geography")
     if missing_core:
         offered_regions = []
+    pricing_floor = serviceable_daily["low"] if serviceable_daily is not None else None
+    if linked_mix and pricing_floor is not None and math.isclose(pricing_floor, round(pricing_floor), rel_tol=0, abs_tol=1e-9):
+        pricing_floor = round(pricing_floor)
     return {
         **({"bid_blocker": blocker} if blocker else {}),
         "missing_core": missing_core,
@@ -503,7 +506,7 @@ def assess_profile(profile, reconciliation=None, *, chunks=()):
         "serviceable": rounded(serviceable_daily), "separate_returns": rounded(separate_returns),
         "returns_in_declared": returns_in_total,
         "oversized_share": _range(round(excluded_min, 6), round(excluded_max, 6)),
-        "tier_basis_daily": math.floor(serviceable_daily["low"]) if serviceable_daily is not None else None,
+        "tier_basis_daily": math.floor(pricing_floor) if pricing_floor is not None else None,
         "stages": [{
             "stage": stage, "remaining": rounded(remaining),
         } for stage, remaining in (
