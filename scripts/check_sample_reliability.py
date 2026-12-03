@@ -88,6 +88,7 @@ def assess(case, profile, scope, pricing, win, draft, flags, *, used_template, r
         "passed": bool(passed), "verdict": draft.verdict, "declared": scope["declared"],
         "serviceable_daily": daily, "serviceable_bounds": scope["serviceable"], "tier": tier,
         "internal_prices": prices, "win_probability": win["base_probability"], "export_hold": held,
+        "incumbent_premium_pct": win["premium"],
         "opportunity_score": round(score["base_score"]), "risk_score": round(risk["base_score"]),
         "flags": sorted(observed_flags), "used_template": used_template, "summary": actual,
     }

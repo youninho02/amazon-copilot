@@ -7,6 +7,7 @@ from pathlib import Path
 from statistics import median, mode
 
 from copilot.assumptions import is_bd_assumption
+from copilot.extract import price_is_only_reason
 from copilot.feasibility import _reported, _usable_fact
 from copilot.historical import HIST, load_history
 
@@ -118,6 +119,12 @@ def assess_win(profile, scope, reconciliation=None, *, history=None):
     for fact in profile.pain_points:
         if _usable_fact(fact):
             categories.setdefault(fact.value.category, []).append(fact)
+    price_only = any(price_is_only_reason(fact.quote) for fact in categories.get("Price / cost", ()))
+    price_pain = None
+    if price_only or set(categories) == {"Price / cost"}:
+        price_pain = 1
+    elif categories and "Price / cost" not in categories:
+        price_pain = 0
     severity = None
     if len(categories) == 1:
         group = next(iter(categories.values()))
@@ -137,8 +144,7 @@ def assess_win(profile, scope, reconciliation=None, *, history=None):
         "pudo_f": evidence(profile.needs_pudo, "pudo_f", binary),
         "b2b_f": evidence(profile.b2b_share, "b2b_f", lambda value: int(value > 0) if value <= 100 else None),
         "weekend_f": evidence(profile.needs_weekend, "weekend_f", binary),
-        "pain_price": int(len(categories) == 1 and "Price / cost" in categories)
-                      if categories and ("Price / cost" not in categories or len(categories) == 1) else None,
+        "pain_price": price_pain,
         "pain_sev": severity,
         "comp": evidence(profile.competitive_intensity, "comp"),
     }

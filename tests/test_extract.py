@@ -54,6 +54,23 @@ def _mock_model(monkeypatch, **overrides):
     return model
 
 
+@pytest.mark.parametrize("earlier_quote, premium", [
+    ("Your previous budgetary rate was €1.60 per parcel, 60% higher than our incumbent.", 60),
+    ("The prior quote was €1.605 per parcel, 60.5% above the incumbent.", 60.5),
+    ("", None),
+])
+def test_extracts_the_explicit_previous_premium_without_using_a_required_discount(monkeypatch, earlier_quote, premium):
+    demand = "Any new bid must be 25% cheaper than the incumbent."
+    chunks = ingest_file("account.txt", f"{earlier_quote} {demand}".encode())
+    _mock_model(monkeypatch)
+    observed = extract.extract_profile(chunks).price_vs_incumbent_pct
+    assert observed.value == premium
+    if premium is not None:
+        assert observed.source_doc == "account.txt"
+        assert observed.quote in earlier_quote
+        assert demand not in observed.quote
+
+
 def test_tecnomania_annual_volume_and_weight_table(monkeypatch):
     chunks = _chunks("Opportunity1_Tecnomania.docx")
     forecast = _fact(chunks, 'Total annual parcels (forecast),"2,920,000"', {

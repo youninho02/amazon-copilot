@@ -248,6 +248,23 @@ def _missing(question: str) -> dict:
 
 
 _NUMBER = re.compile(r"(?<!\d)[-+]?\d+(?:[.,]\d+)*")
+_PREVIOUS_QUOTE_PREMIUM = re.compile(
+    r"\b(?:previous|prior|last) (?:budgetary |indicative )?(?:[\w-]+ )?(?:rate|quote|price)\b"
+    r"(?:[^.!?\n]|\.(?=\d))*?(?<![\d.,])(\d+(?:[.,]\d+)?)\s*%\s+(?:higher than|above)"
+    r"\s+(?:(?:the|our)\s+)?incumbent\b",
+    re.I,
+)
+_PRICE_ONLY_REASON = re.compile(
+    r"(?:^|[.!?:;])\s*((?:the\s+)?(?:price|cost|pricing)\s+(?:is|remains)\s+"
+    r"(?:the\s+|our\s+)?(?:only|sole)\s+(?:reason|factor|criterion|driver)\b[^.!?\n]*)",
+    re.I,
+)
+
+
+def price_is_only_reason(quote):
+    return bool(quote and _PRICE_ONLY_REASON.search(quote))
+
+
 _NUMBER_WORDS = {
     word: Decimal(number) for number, word in enumerate(
         "zero one two three four five six seven eight nine ten eleven twelve".split()
@@ -473,10 +490,36 @@ def extract_profile(chunks: Iterable[Chunk]) -> OpportunityProfile:
     if not chunks:
         raise ValueError("An opportunity needs at least one source chunk.")
 
-    evidence = generate_structured(
-        _INSTRUCTIONS, json.dumps(filter_document_instructions(chunks), ensure_ascii=False), OpportunityEvidence
-    )
+    evidence_chunks = filter_document_instructions(chunks)
+    evidence = generate_structured(_INSTRUCTIONS, json.dumps(evidence_chunks, ensure_ascii=False), OpportunityEvidence)
     verified, unverified = _verify_evidence(evidence, chunks)
+    prior_premiums = {}
+    for chunk in evidence_chunks:
+        for match in _PREVIOUS_QUOTE_PREMIUM.finditer(chunk["text"]):
+            percentage = float(match[1].replace(",", "."))
+            prior_premiums[percentage] = Fact[float](
+                value=percentage, quote=match[0], source_doc=chunk["doc"], source_section=chunk["section"],
+                status="stated", confidence="high", follow_up_question=None,
+            )
+        for match in _PRICE_ONLY_REASON.finditer(chunk["text"]):
+            quote = match[1].strip()
+            if any(fact.value and fact.value.category == "Price / cost" and fact.quote and quote in fact.quote
+                   for fact in verified["pain_points"]):
+                continue
+            verified["pain_points"].append(Fact[PainPoint](
+                value=PainPoint(category="Price / cost", details=quote, severity=None),
+                quote=quote, source_doc=chunk["doc"], source_section=chunk["section"],
+                status="derived", confidence="high", follow_up_question=None,
+            ))
+    if len(prior_premiums) == 1:
+        stated = next(iter(prior_premiums.values()))
+        observed = verified["price_vs_incumbent_pct"]
+        alternatives = [
+            fact for fact in (observed, *observed.alternatives)
+            if fact.value is not None and fact.value != stated.value
+            and re.search(r"\b(?:above|higher than)\b[^.!?\n]*\bincumbent\b", fact.quote or "", re.I)
+        ]
+        verified["price_vs_incumbent_pct"] = ReportedFact[float](**stated.model_dump(), alternatives=alternatives)
     verified["needs_weekend"] = _weekend_assumption(verified["needs_weekend"], chunks)
     reported = verified["declared_volume"]
     primary = _daily_volume(reported)

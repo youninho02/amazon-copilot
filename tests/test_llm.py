@@ -132,3 +132,20 @@ def test_extraction_retries_only_the_malformed_field_group(gemini, invalid):
     retried = json.loads(requests[-1].content)
     assert retried["generationConfig"]["responseJsonSchema"]["required"] == list(second)
     assert "previous response" in retried["systemInstruction"]["parts"][0]["text"]
+
+
+def test_extraction_splits_an_unavailable_field_group_after_sdk_retry(gemini):
+    responses, requests = gemini
+    fields = {f"field_{i}": i for i in range(13)}
+    schema = create_model("Extracted", **{name: (int, ...) for name in fields})
+    entries = list(fields.items())
+    unavailable = (503, {"error": {"code": 503, "status": "UNAVAILABLE", "message": "Unavailable"}})
+    responses.extend([
+        _reply(json.dumps(dict(entries[:9]))), unavailable, unavailable,
+        _reply(json.dumps(dict(entries[9:11]))), _reply(json.dumps(dict(entries[11:]))),
+    ])
+
+    assert llm.generate_structured("Extract", "Source", schema).model_dump() == fields
+    groups = [json.loads(request.content)["generationConfig"]["responseJsonSchema"]["required"]
+              for request in requests]
+    assert [len(group) for group in groups] == [9, 4, 4, 2, 2]

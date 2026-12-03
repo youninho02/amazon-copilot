@@ -37,3 +37,24 @@ def test_backtest_is_out_of_fold_and_calibration_counts_total():
     assert .5 < result["accuracy"] < .8
     assert sum(row["count"] for row in result["calibration"]) == 360
     assert sum(row["count"] * row["observed"] for row in result["calibration"]) == pytest.approx(191)
+
+
+def test_stated_price_only_reason_is_used_when_model_extracts_another_pain(monkeypatch):
+    source = (
+        "We had tracking complaints last year. Today there is no service pain: price is the only reason we would switch. "
+        "Our previous rate was EUR 1.60 per parcel, 60% higher than our incumbent."
+    )
+    chunks = ingest_file("notes.txt", source.encode())
+    _mock_model(monkeypatch, pain_points=[
+        _fact(chunks, "We had tracking complaints last year", {
+            "category": "Poor tracking / visibility", "details": "Historical tracking complaints", "severity": None,
+        }),
+    ])
+    profile = extract.extract_profile(chunks)
+    scope = {"geo_fit": {"low": 1, "high": 1}, "serviceable": {"low": 1000, "high": 1000}}
+    result = win_model.assess_win(profile, scope)
+    assert result["price_pain_warning"]
+    assert result["base_inputs"]["pain_price"] == 1
+    assert result["premium"] == 60
+    assert any(fact.value.category == "Price / cost" and "only reason" in fact.quote
+               for fact in profile.pain_points if fact.value)

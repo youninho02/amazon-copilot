@@ -75,17 +75,17 @@ def _write_cache(path: Path, response_json: str) -> None:
         temporary_path.unlink(missing_ok=True)
 
 
-def _schema_batches(schema: dict) -> list[dict]:
+def _schema_batches(schema: dict, *, split_above=12, group_size=9) -> list[dict]:
     properties = schema.get("properties", {})
-    if len(properties) <= 12:
+    if len(properties) <= split_above:
         return [schema]
 
     # Gemini rejects the full extraction schema's combined constraints. Keep
     # each field's schema intact and validate the assembled object below.
     names = list(properties)
     batches = []
-    for start in range(0, len(names), 9):
-        group = names[start:start + 9]
+    for start in range(0, len(names), group_size):
+        group = names[start:start + group_size]
         batches.append({
             **schema,
             "properties": {name: properties[name] for name in group},
@@ -95,6 +95,10 @@ def _schema_batches(schema: dict) -> list[dict]:
 
 
 def _request_json(client, model: str, input_text: str, config: dict, batches: list[dict]) -> str:
+    return _assemble_json(client, model, input_text, config, batches, split_unavailable=len(batches) > 1)
+
+
+def _assemble_json(client, model, input_text, config, batches, *, split_unavailable):
     combined = {}
     for batch in batches:
         batch_config = {**config, "response_json_schema": batch}
@@ -104,7 +108,16 @@ def _request_json(client, model: str, input_text: str, config: dict, batches: li
                     "\nYour previous response did not match this field group's schema. "
                     "Return the required fields only. Represent missing evidence as specified by the schema."
                 )
-            response = client.models.generate_content(model=model, contents=input_text, config=batch_config)
+            try:
+                response = client.models.generate_content(model=model, contents=input_text, config=batch_config)
+            except errors.APIError as error:
+                field_count = len(batch.get("properties", ()))
+                if error.code != 503 or not split_unavailable or field_count <= 1:
+                    raise
+                smaller = _schema_batches(batch, split_above=1, group_size=(field_count + 1) // 2)
+                recovered = _assemble_json(client, model, input_text, config, smaller, split_unavailable=False)
+                combined.update(json.loads(recovered))
+                break
             if len(batches) == 1:
                 if not response.text:
                     raise RuntimeError("Gemini did not return a complete structured response.")
