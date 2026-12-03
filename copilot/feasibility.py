@@ -40,6 +40,13 @@ _BAND = re.compile(rf"({_NUMBER})\s*(kg|g)?\s*(?:{_LIMITS})\s*({_NUMBER})\s*(kg|
 _UP_TO = re.compile(rf"(?:up\s*to|under|less than|≤|<)\s*({_NUMBER})\s*(kg|g)?\b", re.I)
 _OVER = re.compile(rf"(?:over|above|more than|>)\s*({_NUMBER})\s*(kg|g)?\b", re.I)
 _DIMENSIONS = re.compile(rf"({_NUMBER})\s*[x×]\s*({_NUMBER})\s*[x×]\s*({_NUMBER})\s*(mm|cm|m)?\b", re.I)
+_LINKED_CARTONS = re.compile(
+    rf"\b(?:the\s+)?(?P<band>{_BAND.pattern})\s+parcels?\s+are\s+[^.!?\n,]+,\s+packed in\s+"
+    rf"(?P<linked>{_DIMENSIONS.pattern})\s+(?:boxes|cartons|packages)\.\s+"
+    rf"(?:everything else|all (?:other|remaining) parcels)\s+(?:ships?|ship out)\s+in\s+"
+    rf"(?:our |the )?(?:standard )?(?P<remainder>{_DIMENSIONS.pattern})\s+(?:box|carton|package)s?\.",
+    re.I,
+)
 _RETURN_IN_TOTAL = re.compile(r"\bof (?:all|the total|total|declared) (?:volume|parcels|shipments)\b", re.I)
 _FORWARD = re.compile(r"\b(?:of forward (?:shipments|parcels|volume)|forward shipments|outbound parcels|forward volume)\b", re.I)
 _SPAIN_TOTAL = re.compile(r"(?:Spain|España|ES)(?:\s*\(.*\))?", re.I)
@@ -72,6 +79,39 @@ def weight_bands_in_text(text):
     for match in _BAND.finditer(text):
         if (match[2] or match[4]) and (bounds := weight_band(match[0])):
             yield match[0], *bounds
+
+
+def _oversize_carton(match):
+    scale = {"mm": .1, "cm": 1, "m": 100}[(match[4] or "cm").casefold()]
+    measured = sorted((_number(match[i]) * scale for i in (1, 2, 3)), reverse=True)
+    return any(length > limit for length, limit in zip(measured, MAX_DIMENSIONS_CM))
+
+
+def _linked_carton_mix(chunks, weights, heavy):
+    """Derive a complete carton mix only when the source explicitly describes both cohorts."""
+    matches = [
+        (chunk, match)
+        for chunk in filter_document_instructions(chunks)
+        for match in _LINKED_CARTONS.finditer(chunk["text"])
+    ]
+    if len(matches) != 1:
+        return None
+    chunk, match = matches[0]
+    band = weight_band(match["band"])
+    group = [fact for fact in weights if weight_band(fact.value.label) == band
+             and (fact.source_doc, fact.source_section) == (chunk["doc"], chunk["section"])]
+    linked, remainder = (_DIMENSIONS.fullmatch(match[name]) for name in ("linked", "remainder"))
+    if len(group) != 1 or not band or not linked[4] or not remainder[4]:
+        return None
+    share = group[0].value.share_pct / 100
+    heavy_in_group = share if band[0] >= MAX_KG else 0
+    linked_oversize = _oversize_carton(linked)
+    remainder_oversize = _oversize_carton(remainder)
+    oversized = linked_oversize * share + remainder_oversize * (1 - share)
+    overlap = linked_oversize * heavy_in_group + remainder_oversize * (heavy - heavy_in_group)
+    citation = {"field": "Parcel dimensions", "document": chunk["doc"],
+                "section": chunk["section"], "quote": match[0]}
+    return oversized, overlap, citation
 
 
 def _region(label):
@@ -279,7 +319,6 @@ def assess_profile(profile, reconciliation=None, *, chunks=()):
         follow_ups.append("Can you confirm the full parcel weight mix, including the share strictly above 15 kg?")
 
     dimensions = _mix(profile.dimension_mix, reconciliation)
-    cite("Parcel dimensions", dimensions)
     dimensions_total = sum(fact.value.share_pct for fact in dimensions) / 100
     oversized, dimension_unknown = 0, max(0, 1 - dimensions_total)
     for fact in dimensions:
@@ -293,19 +332,27 @@ def assess_profile(profile, reconciliation=None, *, chunks=()):
         if match[4] is None:
             assume("Dimension values without units are interpreted as centimetres for this sizing exercise.",
                    "Can you confirm the dimension units and measured carton sizes?")
-        scale = {"mm": .1, "cm": 1, "m": 100}[(match[4] or "cm").casefold()]
-        measured = sorted((_number(match[i]) * scale for i in (1, 2, 3)), reverse=True)
-        exceeds = any(length > limit for length, limit in zip(measured, MAX_DIMENSIONS_CM))
-        if exceeds:
+        if _oversize_carton(match):
             oversized += share
             if re.search(r"up to|maximum|typical", size, re.I) or "typical" in (fact.source_section or "").lower():
                 assume("A dimension band that can breach the limit is held out pending measured parcel dimensions.",
                        "What share of that dimension band actually exceeds 80 × 80 × 60 cm?")
     if dimensions_total > 1.00001:
         oversized, dimension_unknown = 0, 1
+    linked_mix = (_linked_carton_mix(chunks, weights, heavy)
+                  if abs(weight_total - 100) < .00001 and weight_unknown < .00001 else None)
+    if linked_mix:
+        oversized, overlap, citation = linked_mix
+        sources.append(citation)
+        dimension_unknown = 0
+        excluded_min = excluded_max = min(1, heavy + oversized - overlap)
+    else:
+        cite("Parcel dimensions", dimensions)
+        excluded_min = max(heavy, oversized)
+        excluded_max = min(1, heavy + oversized + weight_unknown + dimension_unknown)
     if dimension_unknown > .00001:
         follow_ups.append("Can you confirm the share of parcels above 80 × 80 × 60 cm?")
-    if (heavy or weight_unknown) and (oversized or dimension_unknown):
+    if not linked_mix and (heavy or weight_unknown) and (oversized or dimension_unknown):
         assume("The size range allows full overlap or no overlap between excess weight and dimensions.",
                "Can you provide the joint weight and dimension distribution to measure their overlap?")
 
@@ -343,7 +390,7 @@ def assess_profile(profile, reconciliation=None, *, chunks=()):
 
     geography = _scaled(declared, eligible, geo_hi)
     weighted = _scaled(geography, 1 - heavy - weight_unknown, 1 - heavy)
-    sized = _scaled(geography, 1 - heavy - weight_unknown - oversized - dimension_unknown, 1 - max(heavy, oversized))
+    sized = _scaled(geography, 1 - excluded_max, 1 - excluded_min)
     b2c = _scaled(sized, 0 if b2b_share is None else 1 - b2b_share, 1 if b2b_share is None else 1 - b2b_share)
     forward_factor = 1 - returns_share if returns_in_total else 1
     serviceable_daily = _scaled(b2c, forward_factor, forward_factor)
@@ -366,7 +413,7 @@ def assess_profile(profile, reconciliation=None, *, chunks=()):
     elif declared is not None and declared["low"] != declared["high"]:
         base_assumptions["Use the midpoint of the reported daily volume range."] = "What daily volume should be used for planning?"
     geo_base = (eligible + geo_hi) / 2
-    size_base = (max(0, 1 - heavy - weight_unknown - oversized - dimension_unknown) + 1 - max(heavy, oversized)) / 2
+    size_base = 1 - (excluded_min + excluded_max) / 2
     b2b_base = 0 if b2b_share is None else b2b_share
     base_mix = priced_mix if weight_unknown < .00001 else []
     base_balearic = balearic_share
@@ -388,7 +435,8 @@ def assess_profile(profile, reconciliation=None, *, chunks=()):
             home = round(1 - apparel_share, 6)
             base_mix = [(0, 1, light), (1, 2, mid), (2, MAX_KG, home)]
             base_assumptions[f"Use {light:.1%} at 0–1 kg and {mid:.1%} at 1–2 kg as an apparel proxy. Model the remaining {home:.1%} as the heavier home range, 2–15 kg. Parcels over 15 kg are outside the offer."] = "Can you share measured packed weights for apparel and home parcels, including parcels above 15 kg?"
-        size_base = 1 - (min(1, heavy + oversized) + max(heavy, oversized)) / 2
+        if not linked_mix:
+            size_base = 1 - (min(1, heavy + oversized) + max(heavy, oversized)) / 2
         if weight_unknown or dimension_unknown:
             base_assumptions["Assume modeled parcels with unmeasured dimensions meet the carton limit. Additional overweight or oversized parcels would reduce eligible volume."] = "Can you share the joint packed weights and dimensions for the modeled lanes?"
         if b2b_share is None:
@@ -396,7 +444,7 @@ def assess_profile(profile, reconciliation=None, *, chunks=()):
     else:
         if geo_hi != eligible:
             base_assumptions["Use the midpoint of the covered-geography bounds for planning."] = "Can you confirm the covered postcode share?"
-        if weight_unknown or dimension_unknown or (heavy and oversized):
+        if weight_unknown or dimension_unknown or (not linked_mix and heavy and oversized):
             base_assumptions["Use the midpoint of the size-eligibility bounds when measurements or the overlap are incomplete."] = "Can you confirm the joint weight and dimension distribution?"
         if b2b_share is None:
             base_assumptions["Use B2C for base-case sizing when the B2B share is unknown. The sensitivity retains the full B2B uncertainty."] = "What share needs B2B or palletised delivery?"
@@ -454,8 +502,7 @@ def assess_profile(profile, reconciliation=None, *, chunks=()):
         },
         "serviceable": rounded(serviceable_daily), "separate_returns": rounded(separate_returns),
         "returns_in_declared": returns_in_total,
-        "oversized_share": _range(round(max(heavy, oversized), 6),
-                                  round(min(1, heavy + oversized + weight_unknown + dimension_unknown), 6)),
+        "oversized_share": _range(round(excluded_min, 6), round(excluded_max, 6)),
         "tier_basis_daily": math.floor(serviceable_daily["low"]) if serviceable_daily is not None else None,
         "stages": [{
             "stage": stage, "remaining": rounded(remaining),

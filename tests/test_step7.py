@@ -25,6 +25,41 @@ def _reported(chunks, quote, value):
     return _fact(chunks, quote, value) | {"alternatives": []}
 
 
+@pytest.mark.parametrize("remainder_stated", [True, False])
+def test_linked_cartons_and_weights_exclude_the_same_parcels_once(monkeypatch, remainder_stated):
+    source = (
+        "Warehouse actuals: 2,600 parcels/day. Spanish Peninsula 82%, Balearic Islands 8%, "
+        "Canary Islands 6%, Portugal 4%. B2B: 0%. "
+        "Packed weights: 0-1 kg: 30%, 1-3 kg: 40%, 3-8 kg: 20%, 18-25 kg: 10%. "
+        "The 18-25 kg parcels are our large garden planters, packed in 90 x 60 x 50 cm boxes."
+    )
+    remainder = "Everything else ships in our standard 40 x 30 x 30 cm carton."
+    chunks = ingest_file("account.txt", (source + (" " + remainder if remainder_stated else "")).encode())
+    _mock_model(
+        monkeypatch,
+        declared_volume=_reported(chunks, "2,600 parcels/day", {
+            "point": 2600, "low": None, "high": None, "scale": "units", "period": "day", "context": None,
+        }),
+        geo_split=[_fact(chunks, f"{label} {share}%", {"label": label, "share_pct": share}) for label, share in
+                   (("Spanish Peninsula", 82), ("Balearic Islands", 8), ("Canary Islands", 6), ("Portugal", 4))],
+        weight_mix=[_fact(chunks, f"{band}: {share}%", {"label": band, "share_pct": share}) for band, share in
+                    (("0-1 kg", 30), ("1-3 kg", 40), ("3-8 kg", 20), ("18-25 kg", 10))],
+        b2b_share=_reported(chunks, "B2B: 0%", 0),
+    )
+    scope = feasibility.assess_profile(extract.extract_profile(chunks), chunks=chunks)
+    if not remainder_stated:
+        assert scope["serviceable"] == {"low": 0, "high": 2106}
+        assert pricing.price_opportunity(scope, chunks)["scenarios"] == {}
+        return
+    assert scope["serviceable"] == {"low": 2106, "high": 2106}
+    assert scope["base_case"]["serviceable"] == 2106
+    assert scope["oversized_share"] == {"low": .1, "high": .1}
+    assert scope["stages"][2]["remaining"] == scope["stages"][3]["remaining"] == scope["serviceable"]
+    assert any("90 x 60 x 50 cm" in row["quote"] and remainder in row["quote"] for row in scope["sources"])
+    report = pricing.price_opportunity(scope, chunks)
+    assert report["tier"] == "2001-3000" and len(report["scenarios"]) == 3
+
+
 def test_rfqs_scope_and_rate_card_exclude_out_of_scope_cells(monkeypatch):
     chunks = _chunks("Opportunity1_Tecnomania.docx")
     _mock_model(
