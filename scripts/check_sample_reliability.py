@@ -21,6 +21,10 @@ CASES = (
     ("Cosmetics", "opportunity3_beauty.txt", "GO PARTIAL and aerosol export hold"),
     *CASES,
     ("Ceramics", "opportunity9_ceramics.txt", "GO PARTIAL, with 2,106 serviceable parcels/day and a single planter deduction"),
+    ("Bruma Atelier", "Opportunity3_BrumaAtelier.docx", "GO with 444,000 post-cutover parcels and two tiers"),
+    ("Umbral Living", "Opportunity4_UmbralLiving.docx", "GO PARTIAL on Lots A and B including verification fees"),
+    ("Nube y Hilo", "Opportunity5_NubeYHilo.docx", "GO PARTIAL for 10,200–10,800 mainland pilot parcels/month"),
+    ("Orilla Club", "Opportunity6_OrillaClub.docx", "NO-GO on the mandatory bundle, with quarterly volume"),
 )
 
 
@@ -63,6 +67,35 @@ def assess(case, profile, scope, pricing, win, draft, flags, *, used_template, r
                            )
         passed &= baseline_cited and target_cited
         actual = "Warehouse baseline, Balearic blend, planter overlap and returns exclusion"
+    elif case in {"Bruma Atelier", "Umbral Living", "Nube y Hilo", "Orilla Club"}:
+        counted = scope.get("count_evidence", {})
+        amounts = counted.get("serviceable_count", {})
+        if case == "Bruma Atelier":
+            tiers = pricing.get("tier_comparison", {})
+            passed = (draft.verdict == "GO" and daily == 1329 and amounts.get("low") == 444000
+                      and tiers.get("normal", {}).get("tier") == "901-1200"
+                      and tiers.get("planning", {}).get("tier") == "1201-1500"
+                      and any(item.kind == "deadline" and item.status == "passed" for item in reconciliation.checks.date_findings)
+                      and not held)
+        elif case == "Umbral Living":
+            premiums = pricing.get("premium_comparison", {})
+            passed = (draft.verdict == "GO PARTIAL" and daily == 1836 and amounts.get("low") == 670000
+                      and "Lots A and B" in (draft.lot or "") and not held
+                      and isclose(premiums.get("fees_per_parcel", 0), 48250 / 670000)
+                      and premiums.get("target_eur") == 3.05)
+        elif case == "Nube y Hilo":
+            pilot = pricing.get("pilot_comparison", {})
+            passed = (draft.verdict == "GO PARTIAL" and amounts == {"low": 10200, "high": 10800}
+                      and scope["offer"]["regions"] == ["Spanish Peninsula"]
+                      and pilot.get("reference_eur") == 2.70 and pilot.get("floor_eur", 0) > 2.70 and not held)
+        else:
+            passed = (draft.verdict == "NO-GO" and no_offer and held and scope["declared"]["low"] == 789
+                      and counted.get("period") == "quarter" and amounts.get("low") == 48000
+                      and "bundled award" in pricing["bid_blocker"]["reason"])
+        actual = f"{draft.verdict} · {amounts} parcels / {counted.get('period', 'pending')}"
+        if pricing.get("base_case", {}).get("scenarios"):
+            prices = [euro_price(row["price_eur"]) for row in pricing["base_case"]["scenarios"].values()]
+            tier = pricing["base_case"]["tier"]
     else:
         actual, passed = assess_result(case, profile, scope, pricing, win, draft, flags)
         if case == "Clean GO":
@@ -91,6 +124,8 @@ def assess(case, profile, scope, pricing, win, draft, flags, *, used_template, r
         "incumbent_premium_pct": win["premium"],
         "opportunity_score": round(score["base_score"]), "risk_score": round(risk["base_score"]),
         "flags": sorted(observed_flags), "used_template": used_template, "summary": actual,
+        "extraction_notice": profile.extraction_notice,
+        "reconciliation_notice": reconciliation.reconciliation_notice,
     }
 
 

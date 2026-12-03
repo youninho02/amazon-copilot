@@ -241,18 +241,26 @@ def price_opportunity(scope, chunks=(), *, fx=WORKBOOK_FX):
     chunks = list(chunks)
     missing_core = scope.get("missing_core")
     report = _price_scope({**scope, "tier_basis_daily": None} if missing_core else scope, chunks, fx)
+    if scope.get("read_questions"):
+        report["export_hold"] = "Pricing is unavailable until the unreadable evidence or unknown units are clarified."
+        return report
     if hold := dangerous_goods_export_hold(chunks):
         report["export_hold"] = hold
     base = scope.get("base_case", {})
     daily = base.get("serviceable")
     indicative = not report["scenarios"]
     base_report = report
-    if (indicative and daily and not missing_core and (base.get("apparel_proxy") or scope.get("provisional_sizing"))
+    if (indicative and daily and not missing_core and
+            (base.get("apparel_proxy") or scope.get("provisional_sizing") or scope.get("weight_cap_proxy"))
             and base["weight_mix"] and base["balearic_share"] is not None):
+        lot_costs = _counted_lot_costs(scope, chunks, fx)
         base_report = _price_scope({
             **scope, "tier_basis_daily": daily, "serviceable": {"low": daily, "high": daily},
             "weight_mix": base["weight_mix"], "balearic_share": base["balearic_share"],
+            "lot_costs": lot_costs,
         }, chunks, fx)
+        if scope.get("count_evidence") and not scope.get("bid_blocker"):
+            _compare_counted_prices(report, base_report, scope, lot_costs, fx)
 
     blocker = scope.get("bid_blocker") or _buyer_price_blocker(
         filter_document_instructions(chunks), base_report["walk_away_eur"]
@@ -266,11 +274,13 @@ def price_opportunity(scope, chunks=(), *, fx=WORKBOOK_FX):
         return report
 
     if daily is not None and base_report["scenarios"]:
+        evidence = scope.get("count_evidence", {})
+        days = evidence["days"] if evidence.get("partial_year") else 365
         report["base_case"] = {
             "indicative": indicative, "serviceable": daily, "tier": base_report["tier"], "cost": base_report["cost"],
             "scenarios": {
-                name: {**scenario, "base_annual_revenue_eur": round(daily * scenario["price_eur"] * 365),
-                       "annual_revenue_eur": {key: round(volume * scenario["price_eur"] * 365)
+                name: {**scenario, "base_annual_revenue_eur": round(daily * scenario["price_eur"] * days),
+                       "annual_revenue_eur": {key: round(volume * scenario["price_eur"] * days)
                                               for key, volume in scope["serviceable"].items()}}
                 for name, scenario in base_report["scenarios"].items()
             },
@@ -279,6 +289,68 @@ def price_opportunity(scope, chunks=(), *, fx=WORKBOOK_FX):
         if base.get("apparel_proxy"):
             report["wrong_tier_example"] = _single_band_wrong_tier(base["declared"], daily, fx)
     return report
+
+
+def _counted_lot_costs(scope, chunks, fx):
+    evidence = scope.get("count_evidence", {})
+    if not evidence.get("lots"):
+        return []
+    lots = []
+    clean = filter_document_instructions(chunks)
+    for row in evidence["rows"]:
+        if row["status"] != "Eligible":
+            continue
+        volume = row["count"] / evidence["days"]
+        cost = _blended_cost(volume, [(0, row["max_kg"], 1)], float(row["region"] == "ES_BALEARIC"), fx)
+        fee_items = {}
+        pattern = rf"\b{re.escape(row['name'])}\b([^.!?\n]*)"
+        for chunk in clean:
+            for entry in re.finditer(pattern, chunk["text"], re.I):
+                text = entry[1]
+                otp = re.search(r"([\d,]+)\s+(?:high-value\s+)?parcels\s+requir\w+\s+(?:a |an )?(?:one-time password|OTP)", text, re.I)
+                signature = re.search(r"signature on (?:every|each|all) parcel", text, re.I)
+                if otp:
+                    count = int(otp[1].replace(",", ""))
+                    if 0 < count <= row["count"]:
+                        fee_items["OTP", count] = {"document": chunk["doc"], "section": chunk["section"], "quote": entry[0]}
+                if signature:
+                    fee_items["SOD", row["count"]] = {"document": chunk["doc"], "section": chunk["section"], "quote": entry[0]}
+        fees = sum(ADDONS[service] * count for service, count in fee_items)
+        per_parcel = fees / row["count"]
+        lots.append({"lot": row["name"], "count": row["count"], "tier": cost["tier"],
+                     "cost_eur": cost["cost_blended"], "fees_eur": fees,
+                     "fee_items": [(service, count, source) for (service, count), source in fee_items.items()],
+                     "prices": {name: _quote_price(cost["cost_blended"] + per_parcel, margin, 3) - per_parcel
+                                for name, margin in SCENARIOS.items()}})
+    return lots
+
+
+def _compare_counted_prices(report, base_report, scope, lots, fx):
+    evidence = scope["count_evidence"]
+    target = evidence["target"]
+    daily = scope["base_case"]["serviceable"]
+    if lots:
+        count = sum(lot["count"] for lot in lots)
+        fees = sum(lot["fees_eur"] for lot in lots) / count
+        report["premium_comparison"] = {
+            "lots": lots, "fees_per_parcel": fees, "target_eur": target,
+            "with_fees_eur": {name: sum(lot["count"] * lot["prices"][name] for lot in lots) / count + fees
+                              for name in SCENARIOS},
+        }
+    if evidence["pilot"] and target is not None:
+        report["pilot_comparison"] = {
+            "floor_eur": base_report["walk_away_eur"], "reference_eur": target, "unit": evidence["target_unit"],
+        }
+    normal = evidence["normal_daily"]
+    if normal and volume_tier(normal) != volume_tier(daily) and not lots:
+        base = scope["base_case"]
+        normal_cost = _blended_cost(normal, base["weight_mix"], base["balearic_share"], fx)["cost_blended"]
+        report["tier_comparison"] = {
+            "planning": {"daily": daily, "tier": volume_tier(daily),
+                         "prices": {name: row["price_eur"] for name, row in base_report["scenarios"].items()}},
+            "normal": {"daily": normal, "tier": volume_tier(normal),
+                       "prices": {name: _quote_price(normal_cost, margin, 3) for name, margin in SCENARIOS.items()}},
+        }
 
 
 def _single_band_wrong_tier(declared, daily, fx):
@@ -323,6 +395,9 @@ def _price_scope(scope, chunks, fx):
         return output
 
     cost = _blended_cost(basis, scope["weight_mix"], scope["balearic_share"], fx)
+    if lots := scope.get("lot_costs"):
+        count = sum(lot["count"] for lot in lots)
+        cost["cost_blended"] = sum(lot["cost_eur"] * lot["count"] for lot in lots) / count
     output["cost"] = cost
     output["walk_away_eur"] = _quote_price(cost["cost_blended"], GUARDRAILS["minimum"], 3)
     bounds = scope["serviceable"]
@@ -330,6 +405,8 @@ def _price_scope(scope, chunks, fx):
         key: _blended_cost(daily, scope["weight_mix"], scope["balearic_share"], fx)["cost_blended"]
         for key, daily in (("low", basis), ("high", bounds["high"]))
     }
+    if lots:
+        actual_cost = dict.fromkeys(actual_cost, cost["cost_blended"])
     assumptions.extend([
         "The geographic and weight mix is held constant across the serviceable volume range.",
         "Where a client weight band spans finer workbook bands, the blend spreads its share uniformly by weight.",
@@ -337,6 +414,8 @@ def _price_scope(scope, chunks, fx):
     follow_ups.append("Can you confirm the regional mix and finer workbook-band shares for eligible parcels?")
     output["assumption_questions"].update(dict.fromkeys(assumptions, follow_ups[-1]))
     term = scope["contract_term"]
+    evidence = scope.get("count_evidence", {})
+    days = evidence["days"] if evidence.get("partial_year") else 365
     if term is None:
         follow_ups.append("Can you confirm the contract term for total contract value?")
     else:
@@ -347,10 +426,11 @@ def _price_scope(scope, chunks, fx):
     declared_cost = _blended_cost(scope["declared"]["high"], scope["weight_mix"], scope["balearic_share"], fx)
 
     for name, margin in SCENARIOS.items():
-        quote = _quote_price(cost["cost_blended"], margin, 3)
-        revenue = {key: round(quote * daily * 365) for key, daily in bounds.items()}
+        quote = (_quote_price(cost["cost_blended"], margin, 3) if not lots else
+                 sum(lot["prices"][name] * lot["count"] for lot in lots) / count)
+        revenue = {key: round(quote * daily * days) for key, daily in bounds.items()}
         contribution = {
-            key: round((quote - actual_cost[key]) * daily * 365) for key, daily in bounds.items()
+            key: round((quote - actual_cost[key]) * daily * days) for key, daily in bounds.items()
         }
         contract_value = {
             key: round(quote * daily * 365 * term["years"]) for key, daily in bounds.items()

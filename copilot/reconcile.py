@@ -9,6 +9,7 @@ from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from typing import Literal
+from pydantic import ValidationError
 
 from copilot.extract import (
     Fact, OpportunityProfile, StrictModel, TableTotal, audit_percentage_tables,
@@ -87,6 +88,7 @@ class Reconciliation(StrictModel):
     checks: OpportunityChecks
     follow_up_questions: list[str]
     unverified_contradictions: int
+    reconciliation_notice: str | None = None
 
 
 _CONTEXT = Path(__file__).resolve().parents[1] / "CONTEXT.md"
@@ -443,10 +445,17 @@ def reconcile_profile(
         "chunks": filter_document_instructions(chunks),
         "checks": checks.model_dump(mode="json"),
     }
-    proposal = generate_structured(
-        f"{_INSTRUCTIONS}\nCONTEXT.md / {_SERVICE_SECTION}\n{context['text']}",
-        json.dumps(payload, ensure_ascii=False), ContradictionPass,
-    )
+    notice = None
+    try:
+        proposal = (generate_structured(
+            f"{_INSTRUCTIONS}\nCONTEXT.md / {_SERVICE_SECTION}\n{context['text']}",
+            json.dumps(payload, ensure_ascii=False), ContradictionPass,
+        ) if any(chunk["text"].strip() for chunk in chunks) else ContradictionPass(contradictions=[]))
+    except (ValidationError, RuntimeError):
+        if not any(chunk["doc"].lower().endswith(".docx") for chunk in chunks):
+            raise
+        proposal = ContradictionPass(contradictions=[])
+        notice = "Gemini did not finish comparing the accounts. The cited profile and deterministic document checks are available."
     contradictions = []
     rejected = 0
     for conflict in proposal.contradictions:
@@ -470,5 +479,5 @@ def reconcile_profile(
     return Reconciliation(
         contradictions=contradictions, checks=checks,
         follow_up_questions=collect_follow_up_questions(checks, profile, contradictions),
-        unverified_contradictions=rejected,
+        unverified_contradictions=rejected, reconciliation_notice=notice,
     )

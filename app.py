@@ -22,7 +22,7 @@ from copilot.historical import HIST, PERCENT_UNITS, load_history
 from copilot.ingest import FILE_TYPES, IngestError, ingest_file
 from copilot.llm import GeminiAuthenticationError, GeminiRateLimitError, MissingAPIKeyError, configured_model
 from copilot.pipeline import explain_ranking, rank_entries, ranking_metrics, snapshot
-from copilot.pricing import BANDS, FX_ASSUMPTION, GUARDRAILS, MAX_KG, SCENARIOS, TIERS, WORKBOOK_FX, _RATIONALE, fx_sensitivity, price_opportunity
+from copilot.pricing import ADDONS, BANDS, FX_ASSUMPTION, GUARDRAILS, MAX_KG, SCENARIOS, TIERS, WORKBOOK_FX, _RATIONALE, fx_sensitivity, price_opportunity
 from copilot.reconcile import (
     OpportunityChecks, Reconciliation, collect_follow_up_questions, reconcile_profile, refresh_reconciliation_dates, run_checks,
 )
@@ -128,6 +128,9 @@ def _read_selected_files(files: list[tuple[str, bytes]], demo_snapshot=None) -> 
             chunks.extend(ingest_file(filename, contents))
         except IngestError as error:
             errors.append(str(error))
+            if contents:
+                chunks.append({"doc": filename, "section": "Document", "text": "", "date_if_any": None,
+                               "read_question": f"Can you resend {filename} as a readable, supported file?"})
 
     analysis_fields = ("opportunity_profile", "opportunity_checks", "opportunity_reconciliation", "opportunity_strategy")
     analyses = st.session_state.setdefault("saved_analyses", {})
@@ -466,11 +469,22 @@ def _show_feasibility(scope) -> None:
         columns[1].caption(f"Sensitivity · {range_text(scope['serviceable'], whole, suffix=' parcels/day')}")
     if scope["conversion"]:
         st.text(prose(scope["conversion"]))
+    if scope.get("read_questions"):
+        st.warning("Some evidence needs clarification before a bid can be sized.")
+        for question in scope["read_questions"]:
+            st.text(question)
+    if counted := scope.get("count_evidence"):
+        amount = range_text(counted["serviceable_count"], whole)
+        st.caption(f"Eligible count · {amount} parcels / {counted['period']}")
+        st.dataframe([{
+            "Group": row["name"], "Parcels in planning period": whole(row["count"]),
+            "Share of counted volume": percent(row["share"]), "Eligibility": row["status"],
+        } for row in counted["rows"]], hide_index=True)
     st.caption(f"Base-case geographic fit · {percent(base['geo_fit'])} · Sensitivity {range_text(scope['geo_fit'], percent)}")
     if scope["not_served_regions"]:
         st.text("Not served · " + ", ".join(scope["not_served_regions"]))
 
-    if scope["declared"] is not None:
+    if scope["declared"] is not None and not scope.get("read_questions"):
         has_range = any(item["remaining"]["low"] != item["remaining"]["high"] for item in scope["stages"])
         bound = st.radio("Volume bound", ("Low", "High"), horizontal=True).lower() if has_range else "low"
         remaining = [row["remaining"][bound] for row in scope["stages"]]
@@ -534,6 +548,32 @@ def _show_opportunity_pricing(report, scope, verdict=None) -> None:
     elif report["tier"] is not None:
         st.caption(f"Pricing tier · {report['tier']} · serviceable floor of {volume(report['tier_basis_daily'])}")
     display = base if indicative else report
+    if comparison := report.get("tier_comparison"):
+        st.warning("Tier boundary risk. The service-period average is used for planning. The normal-day prices show the cost if dispatch stays below the boundary.")
+        st.table([{"Basis": label, "Parcels/day": whole(row["daily"]), "Tier": row["tier"],
+                   **{name.title(): euro_price(price) for name, price in row["prices"].items()}}
+                  for label, row in (("Service-period average", comparison["planning"]), ("Normal day", comparison["normal"]))])
+    if comparison := report.get("premium_comparison"):
+        st.caption("Eligible lots are costed separately. Verification fees are modelled as pass-through.")
+        st.table([{"Lot": lot["lot"], "Parcels": whole(lot["count"]), "Tier": lot["tier"],
+                   "Verification": ", ".join(f"{whole(count)} × {service} at {euro_price(ADDONS[service])}"
+                                             for service, count, _ in lot["fee_items"]),
+                   "Total verification fees": euro_total(lot["fees_eur"]),
+                   **{name.title(): euro_price(price) for name, price in lot["prices"].items()}}
+                  for lot in comparison["lots"]])
+        target = comparison["target_eur"]
+        st.table([{"Scenario": name.title(), "Blended price incl. fees": euro_price(price),
+                   "Buyer target": euro_price(target) if target is not None else "Pending",
+                   "Difference per parcel": euro_price(price - target) if target is not None else "Pending"}
+                  for name, price in comparison["with_fees_eur"].items()])
+    if comparison := report.get("pilot_comparison"):
+        reference = f"{euro_price(comparison['reference_eur'])} per {comparison['unit']}"
+        floor = f"{euro_price(comparison['floor_eur'])} per parcel"
+        message = f"Pilot floor {floor}. Buyer reference {reference}. Confirm the invoice and parcels per order before comparing."
+        if comparison["floor_eur"] > comparison["reference_eur"]:
+            st.warning("Pilot pricing risk. " + message)
+        else:
+            st.caption(message)
     if display["scenarios"]:
         st.caption(f"Blended cost · {euro_price(display['cost']['cost_blended'])} per parcel · Pricing Workbook")
         show_table([
@@ -542,7 +582,8 @@ def _show_opportunity_pricing(report, scope, verdict=None) -> None:
                 "Price per parcel": euro_price(item["price_eur"]),
                 "Target margin": percent(item["target_margin"]),
                 "Guardrail": item["guardrail"],
-                "Annual revenue": euro_total(base['scenarios'][name]['base_annual_revenue_eur']) if base else
+                ("Service-period revenue" if scope.get("count_evidence", {}).get("partial_year") else "Annual revenue"):
+                euro_total(base['scenarios'][name]['base_annual_revenue_eur']) if base else
                 range_text(item["annual_revenue_eur"], euro_total),
                 **({"Revenue sensitivity": range_text(item["annual_revenue_eur"], euro_total)} if base else {}),
                 "Annual contribution": range_text(item["annual_contribution_eur"], euro_total),
@@ -793,13 +834,25 @@ def _decision_tab(strategy_input, draft, score, scope, pricing, win, risk, chang
 
     required = strategy_input["pricing"]["strategy_constraints"]["required_verdict"]
     verdict = required or (draft.verdict if draft else "NURTURE")
-    missing_data = verdict == "NURTURE" and bool(scope.get("missing_core"))
+    missing_data = verdict == "NURTURE" and bool(scope.get("missing_core") or scope.get("read_questions"))
     evidence = strategy_input["evidence"]
     with st.container(border=True):
         st.markdown("**Verdict**")
         if changed_by_bd:
             st.badge("changed by BD", color="orange")
         st.subheader(verdict, anchor=False)
+        reconciliation = strategy_input.get("reconciliation", {})
+        checks = reconciliation.get("checks", reconciliation)
+        if notice := strategy_input.get("profile", {}).get("extraction_notice"):
+            st.warning(notice)
+        if notice := reconciliation.get("reconciliation_notice"):
+            st.info(notice)
+        passed_dates = sorted({item["date"] for item in checks.get("date_findings", ())
+                               if item["kind"] == "deadline" and item["status"] == "passed"})
+        if passed_dates:
+            st.warning(f"Tender deadline passed on {', '.join(passed_dates)}. Confirm the opportunity is still open.")
+        for question in scope.get("read_questions", ()):
+            st.text(question)
         if required == "NO-GO" and (blocker := pricing.get("bid_blocker")):
             st.warning(blocker["reason"])
             st.caption(f"{blocker['source']['document']} · {blocker['source']['section']} · “{blocker['source']['quote']}”")
@@ -1119,6 +1172,8 @@ def _profile_tab(flags, profile, result, checks):
         st.markdown("**Contradictions**")
         _show_contradictions(result)
     if profile is not None:
+        if profile.extraction_notice:
+            st.warning(profile.extraction_notice)
         _show_profile(profile)
     overrides = _show_assumption_editor(profile, result) if profile is not None else {}
     questions = (

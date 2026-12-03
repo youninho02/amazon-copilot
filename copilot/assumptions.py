@@ -90,6 +90,8 @@ def provisional_verdict(scope, pricing, risk, *, score=None):
     """Decide the verdict from verified inputs, independently of generated strategy."""
     from copilot.pricing import GUARDRAILS
 
+    if scope.get("read_questions"):
+        return "NURTURE"
     margins = [item["actual_margin"] for item in pricing["scenarios"].values()]
     if score and score.get("margin") is not None:
         margins.append(score["margin"])
@@ -112,4 +114,5 @@ def provisional_verdict(scope, pricing, risk, *, score=None):
         return "NURTURE"
     fit = next((rule["value"] for rule in risk.get("rules", ()) if rule["id"] == "out_of_scope"), None)
     excluded = scope.get("geo_fit", {}).get("high", 1) < 1 or scope.get("oversized_share", {}).get("low", 0) > 0
-    return "GO PARTIAL" if scope["not_served_regions"] or scope.get("provisional_sizing") or excluded or (fit and fit["low"] > 0) else "GO"
+    conditional_lot = scope.get("provisional_sizing") and not scope.get("count_evidence")
+    return "GO PARTIAL" if scope["not_served_regions"] or conditional_lot or excluded or (fit and fit["low"] > 0) else "GO"

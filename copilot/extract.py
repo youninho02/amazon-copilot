@@ -9,9 +9,9 @@ from collections.abc import Iterable
 from datetime import date
 from decimal import Decimal
 from io import StringIO
-from typing import Annotated, Generic, Literal, TypeVar
+from typing import Annotated, Generic, Literal, TypeVar, get_origin
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from copilot.audit import filter_document_instructions
 from copilot.ingest import Chunk
@@ -57,7 +57,7 @@ class Volume(StrictModel):
     low: Quantity | None
     high: Quantity | None
     scale: Literal["units", "thousand", "million", "billion"]
-    period: Literal["day", "week", "month", "year"] | None
+    period: Literal["day", "week", "month", "quarter", "year"] | None
     context: str | None
 
 
@@ -151,6 +151,7 @@ class OpportunityProfile(OpportunityEvidence):
     table_issues: list[Fact[TableTotal]]
     follow_up_questions: list[str]
     unverified_citations: int
+    extraction_notice: str | None = None
 
 
 _INSTRUCTIONS = """Extract the opportunity evidence from the supplied source chunks.
@@ -306,6 +307,7 @@ def _numbers_supported(fact: Fact, quote: str) -> bool:
 
 def _verify_evidence(evidence: OpportunityEvidence, chunks: list[Chunk]) -> tuple[dict, int]:
     sources = defaultdict(list)
+    units = dimension_table_units(chunks)
     for chunk in chunks:
         sources[(chunk["doc"], chunk["section"])].append(normalize_quote(chunk["text"]))
     unverified = 0
@@ -319,6 +321,13 @@ def _verify_evidence(evidence: OpportunityEvidence, chunks: list[Chunk]) -> tupl
                 fact.value is not None and fact.confidence and quote
                 and any(quote in text for text in matches) and _numbers_supported(fact, quote)
             ):
+                if isinstance(fact.value, DimensionBand) and (
+                    unit_info := units.get((fact.source_doc, fact.source_section))
+                ):
+                    dimensions = fact.value.dimensions or fact.value.label
+                    if not re.search(r"\b(?:mm|cm|m)\b", dimensions, re.I):
+                        value = fact.value.model_copy(update={"dimensions": f"{dimensions} {unit_info[0]}"})
+                        return fact.model_copy(update={"value": value})
                 return fact
             unverified += 1
             return fact.model_copy(update=_missing(question))
@@ -338,11 +347,12 @@ def _verify_evidence(evidence: OpportunityEvidence, chunks: list[Chunk]) -> tupl
 
 
 _SCALE = {"units": 1, "thousand": 1_000, "million": 1_000_000, "billion": 1_000_000_000}
-_DAYS_PER_PERIOD = {"day": 1, "week": 7, "month": 365 / 12, "year": 365}
+_DAYS_PER_PERIOD = {"day": 1, "week": 7, "month": 365 / 12, "quarter": 365 / 4, "year": 365}
 _CONVERSION = {
     "day": "already per day",
     "week": "divide by 7 days",
     "month": "multiply by 12 months and divide by 365 days",
+    "quarter": "multiply by 4 quarters and divide by 365 days (91.25 calendar days per quarter on average)",
     "year": "divide by 365 days",
 }
 
@@ -359,21 +369,24 @@ def _daily_volume(fact: Fact[Volume]) -> Fact[DailyVolume]:
     if not any(amount is not None for amount in amounts.values()):
         return Fact[DailyVolume](**_missing(_QUESTIONS["declared_volume"]))
     scale = _SCALE[reported.scale]
-    days = _DAYS_PER_PERIOD[reported.period]
+    period = reported.period
+    if re.search(r"\b(?:per|last|a|this) quarter\b|\bquarterly\b", fact.quote or "", re.I):
+        period = "quarter"
+    days = _DAYS_PER_PERIOD[period]
     values = {key: amount * scale / days if amount is not None else None for key, amount in amounts.items()}
     number_text = (
         f"{reported.point:g}" if reported.point is not None else
         " to ".join(f"{n:g}" for n in (reported.low, reported.high) if n is not None)
     )
     scale_text = "" if scale == 1 else f" {reported.scale}"
-    conversion = f"{number_text}{scale_text} parcels per {reported.period}: {_CONVERSION[reported.period]}"
+    conversion = f"{number_text}{scale_text} parcels per {period}: {_CONVERSION[period]}"
     return Fact[DailyVolume](
         value=DailyVolume(**values, conversion=conversion),
         source_doc=fact.source_doc,
         source_section=fact.source_section,
         quote=fact.quote,
         confidence=fact.confidence,
-        status="stated" if reported.period == "day" and scale == 1 else "derived",
+        status="stated" if period == "day" and scale == 1 else "derived",
         follow_up_question=fact.follow_up_question,
     )
 
@@ -406,6 +419,19 @@ def table_rows(chunk: Chunk) -> list[tuple[list[str], str]]:
             for line in chunk["text"].splitlines()
         ]
     return []
+
+
+def dimension_table_units(chunks):
+    units = {}
+    for chunk in chunks:
+        rows = table_rows(chunk)
+        if not rows:
+            continue
+        header, quote = rows[0]
+        for cell in header:
+            if match := re.search(r"\b(?:dimensions?|carton size)\s*\((mm|cm|m)\)", cell, re.I):
+                units[chunk["doc"], chunk["section"]] = (match[1].lower(), quote)
+    return units
 
 
 def audit_percentage_tables(chunks: list[Chunk]) -> list[Fact[TableTotal]]:
@@ -490,8 +516,21 @@ def extract_profile(chunks: Iterable[Chunk]) -> OpportunityProfile:
     if not chunks:
         raise ValueError("An opportunity needs at least one source chunk.")
 
-    evidence_chunks = filter_document_instructions(chunks)
-    evidence = generate_structured(_INSTRUCTIONS, json.dumps(evidence_chunks, ensure_ascii=False), OpportunityEvidence)
+    evidence_chunks = filter_document_instructions([chunk for chunk in chunks if chunk["text"].strip()])
+    notice = None
+    try:
+        evidence = (generate_structured(_INSTRUCTIONS, json.dumps(evidence_chunks, ensure_ascii=False), OpportunityEvidence)
+                    if evidence_chunks else None)
+    except (ValidationError, RuntimeError):
+        if not any(chunk["doc"].lower().endswith(".docx") for chunk in chunks):
+            raise
+        evidence = None
+        notice = "Gemini could not complete profile extraction. Only facts recoverable directly from the document were used."
+    if evidence is None:
+        evidence = OpportunityEvidence.model_validate({
+            name: [] if get_origin(field.annotation) is list else _missing(_QUESTIONS[name]) | {"alternatives": []}
+            for name, field in OpportunityEvidence.model_fields.items()
+        })
     verified, unverified = _verify_evidence(evidence, chunks)
     prior_premiums = {}
     for chunk in evidence_chunks:
@@ -531,5 +570,5 @@ def extract_profile(chunks: Iterable[Chunk]) -> OpportunityProfile:
     verified["table_issues"] = audit_percentage_tables(chunks)
     questions = _follow_up_questions(verified)
     return OpportunityProfile(
-        **verified, follow_up_questions=questions, unverified_citations=unverified
+        **verified, follow_up_questions=questions, unverified_citations=unverified, extraction_notice=notice
     )

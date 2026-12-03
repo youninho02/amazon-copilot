@@ -6,7 +6,7 @@ from collections import defaultdict
 
 from copilot.assumptions import is_bd_assumption
 from copilot.audit import filter_document_instructions
-from copilot.extract import normalize_quote
+from copilot.extract import dimension_table_units, normalize_quote
 
 
 SERVICEABLE_REGIONS = {"ES_PENINSULA", "ES_BALEARIC"}
@@ -216,15 +216,20 @@ def service_fit_bounds(scope):
 _REFUSES_SPLIT = re.compile(
     r"\b(?:(?:will not|won['’]t|do not|cannot|can['’]t) accept (?:an? )?"
     r"(?:partial (?:offers?|bids?)|split awards?)|(?:no|rejects?) (?:partial (?:offers?|bids?)|split awards?)|"
-    r"(?:partial (?:offers?|bids?)|split awards?) (?:are|is) not (?:accepted|allowed|permitted))\b",
+    r"(?:partial (?:offers?|bids?)|split awards?) (?:are|is) not (?:accepted|allowed|permitted)|"
+    r"single bundled award|one (?:domestic )?award|winner must take both|a split would need a new request)\b",
     re.I,
 )
 
 
 def assess_profile(profile, reconciliation=None, *, chunks=()):
     """Size the forward opportunity and retain the evidence and unknowns used."""
+    from copilot.counted_scope import counted_scope, supplement_limits
+
     chunks = list(chunks)
+    profile, weight_cap_proxy = supplement_limits(profile, chunks)
     follow_ups, assumptions, sources = [], {}, []
+    read_questions = [chunk["read_question"] for chunk in chunks if chunk.get("read_question")]
 
     def cite(field, facts):
         sources.extend({
@@ -234,6 +239,10 @@ def assess_profile(profile, reconciliation=None, *, chunks=()):
     def assume(text, question):
         assumptions[text] = question
         follow_ups.append(question)
+
+    if weight_cap_proxy:
+        assume("Indicative pricing spreads the eligible parcels uniformly across the weight bands up to the stated maximum.",
+               "Can you provide the measured packed-weight mix for the offered parcels?")
 
     daily = _reported(profile.daily_volume_total, reconciliation)
     declared = None
@@ -347,6 +356,7 @@ def assess_profile(profile, reconciliation=None, *, chunks=()):
         follow_ups.append("Can you confirm the full parcel weight mix, including the share strictly above 15 kg?")
 
     dimensions = _mix(profile.dimension_mix, reconciliation)
+    units = dimension_table_units(chunks)
     dimensions_total = sum(fact.value.share_pct for fact in dimensions) / 100
     oversized, dimension_unknown = 0, max(0, 1 - dimensions_total)
     for fact in dimensions:
@@ -357,9 +367,18 @@ def assess_profile(profile, reconciliation=None, *, chunks=()):
         if match is None:
             dimension_unknown += share
             continue
+        if unit := units.get((fact.source_doc, fact.source_section)):
+            location = {"field": "Carton dimension units", "document": fact.source_doc,
+                        "section": fact.source_section, "quote": unit[1]}
+            if location not in sources:
+                sources.append(location)
         if match[4] is None:
-            assume("Dimension values without units are interpreted as centimetres for this sizing exercise.",
-                   "Can you confirm the dimension units and measured carton sizes?")
+            if unit:
+                match = _DIMENSIONS.search(f"{match[0]} {unit[0]}")
+            elif not re.search(r"\bcm\b", fact.quote or "", re.I):
+                read_questions.append(f"What units apply to the stated carton dimensions ({match[0]}) in {fact.source_doc}?")
+                dimension_unknown += share
+                continue
         if _oversize_carton(match):
             oversized += share
             if re.search(r"up to|maximum|typical", size, re.I) or "typical" in (fact.source_section or "").lower():
@@ -591,13 +610,14 @@ def assess_profile(profile, reconciliation=None, *, chunks=()):
             base_assumptions["Use B2C for base-case sizing when the B2B share is unknown."] = "What share needs B2B or palletised delivery?"
 
     base_serviceable = round(declared_base * geo_base * size_base * (1 - b2b_base) * forward_factor) if declared_base is not None else None
-    pricing_floor = serviceable_daily["low"] if serviceable_daily is not None and not provisional_sizing else None
+    pricing_floor = serviceable_daily["low"] if serviceable_daily is not None and not (provisional_sizing or weight_cap_proxy) else None
     if linked_mix and pricing_floor is not None and math.isclose(pricing_floor, round(pricing_floor), rel_tol=0, abs_tol=1e-9):
         pricing_floor = round(pricing_floor)
-    return {
+    scope = {
         **({"bid_blocker": blocker} if blocker else {}),
         "missing_core": missing_core,
         "provisional_sizing": provisional_sizing,
+        "weight_cap_proxy": weight_cap_proxy,
         "declared": rounded(declared), "conversion": daily.value.conversion if daily is not None else None,
         "geo_fit": _range(round(eligible, 6), round(geo_hi, 6)), "not_served_regions": list(dict.fromkeys(outside)),
         "unresolved_regions": list(dict.fromkeys(unresolved)),
@@ -639,3 +659,12 @@ def assess_profile(profile, reconciliation=None, *, chunks=()):
             "apparel_proxy": apparel_evidence is not None,
         },
     }
+    scope = counted_scope(scope, chunks)
+    if read_questions:
+        scope["read_questions"] = list(dict.fromkeys(read_questions))
+        scope["follow_ups"] = list(dict.fromkeys([*read_questions, *scope["follow_ups"]]))
+        scope["offer"] |= {"lot": None, "regions": []}
+        scope["tier_basis_daily"] = None
+        scope["serviceable"] = None
+        scope["base_case"] |= {"serviceable": None, "service_fit": None}
+    return scope

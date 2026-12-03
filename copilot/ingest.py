@@ -10,7 +10,7 @@ from email.parser import BytesParser
 from email.utils import parsedate_to_datetime
 from io import BytesIO, StringIO
 from pathlib import PurePath
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 from docx import Document
 from docx.table import Table
@@ -25,6 +25,7 @@ class Chunk(TypedDict):
     section: str
     text: str
     date_if_any: str | None
+    read_question: NotRequired[str]
 
 
 class IngestError(ValueError):
@@ -124,6 +125,13 @@ def _docx_sections(contents: bytes) -> Iterator[_Section]:
 
         text = block.text.strip()
         if not text:
+            if block._element.xpath(".//w:drawing") and re.search(
+                r"\b(?:volumes?|forecasts?|lots?|weights?|dimensions?|appendix|annex|data|shipments?)\b", section, re.I
+            ):
+                if paragraphs:
+                    yield section, "\n\n".join(paragraphs), source_date
+                    paragraphs.clear()
+                yield f"{section} / embedded image", "", source_date
             continue
         style = block.style
         is_heading = style is not None and style.style_id.startswith(("Heading", "Title"))
@@ -248,6 +256,8 @@ def _pdf_sections(contents: bytes) -> Iterator[_Section]:
             text = (body.extract_text() or "").strip()
             if text:
                 yield section, text, None
+            if not tables and (not text or (page.images and len(text) < 80)):
+                yield section, "", None
             for table_number, table in enumerate(tables, 1):
                 rows = table.extract()
                 if any(cell and cell.strip() for row in rows for cell in row):
@@ -331,11 +341,16 @@ def ingest_file(filename: str, contents: bytes) -> list[Chunk]:
         raise IngestError(f"{filename}: unsupported file format.")
     try:
         chunks = [
-            Chunk(doc=filename, section=section, text=text, date_if_any=source_date)
+            (Chunk(doc=filename, section=section, text=text, date_if_any=source_date) if text else
+             Chunk(doc=filename, section=section, text="", date_if_any=source_date,
+                   read_question=f"Can you provide readable text or a machine-readable copy of {filename}, {section}?"))
             for section, text, source_date in reader(contents)
         ]
     except Exception as error:
         raise IngestError(f"{filename}: could not read this {file_type.upper()} file.") from error
+    if not chunks and file_type in {"docx", "pdf", "pptx"}:
+        return [Chunk(doc=filename, section="Document", text="", date_if_any=None,
+                      read_question=f"Can you provide a text-searchable copy of {filename} with its parcel counts, periods, destinations and packed limits?")]
     if not chunks:
         raise IngestError(f"{filename}: no readable text or tables found.")
     return chunks

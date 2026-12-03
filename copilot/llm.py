@@ -112,7 +112,7 @@ def _assemble_json(client, model, input_text, config, batches, *, split_unavaila
                 response = client.models.generate_content(model=model, contents=input_text, config=batch_config)
             except errors.APIError as error:
                 field_count = len(batch.get("properties", ()))
-                if error.code != 503 or not split_unavailable or field_count <= 1:
+                if error.code not in (400, 503) or not split_unavailable or field_count <= 1:
                     raise
                 smaller = _schema_batches(batch, split_above=1, group_size=(field_count + 1) // 2)
                 recovered = _assemble_json(client, model, input_text, config, smaller, split_unavailable=False)
@@ -131,7 +131,12 @@ def _assemble_json(client, model, input_text, config, batches, *, split_unavaila
                 combined.update(part)
                 break
         else:
-            raise RuntimeError("Gemini returned an incomplete or invalid field group after one retry.")
+            field_count = len(batch.get("properties", ()))
+            if not split_unavailable or field_count <= 1:
+                raise RuntimeError("Gemini returned an incomplete or invalid field group after one retry.")
+            smaller = _schema_batches(batch, split_above=1, group_size=(field_count + 1) // 2)
+            recovered = _assemble_json(client, model, input_text, config, smaller, split_unavailable=False)
+            combined.update(json.loads(recovered))
     return json.dumps(combined, ensure_ascii=False)
 
 

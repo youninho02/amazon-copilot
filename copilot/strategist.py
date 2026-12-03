@@ -614,7 +614,7 @@ def _template_strategy(payload):
         questions = ["Could you confirm the requested scope and commercial terms?"]
     elif verdict == "NURTURE":
         summary = "Qualify the parcel profile before proposing a delivery scope or rates."
-        questions = [_CORE_QUESTIONS[field] for field in scope.get("missing_core", ())]
+        questions = [*scope.get("read_questions", ()), *(_CORE_QUESTIONS[field] for field in scope.get("missing_core", ()))]
         questions = questions or ["Could you confirm the parcel mix and destination postcodes?"]
     else:
         summary = ("Advance the supported lot, subject to confirming the terms and timetable."
