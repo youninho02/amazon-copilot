@@ -28,7 +28,10 @@ _BUNDLE = re.compile(r"\b(?:single bundled award|one (?:domestic )?award|winner 
 _OUTSIDE_SERVICE = re.compile(r"\b(?:PUDO|lockers?|returns?|palleti[sz]ed|B2B)\b", re.I)
 _HOME = re.compile(r"\b(?:home|doorstep|residential)\b", re.I)
 _PILOT = re.compile(r"\b(?:pilot|try (?:a|one) month)\b[^.!?\n]*\b(?:mainland Spain|peninsular Spain|Spanish Peninsula)\b", re.I)
-_TARGET = re.compile(r"\b(?:target(?:ing| is| of)?|mentioned|reference price(?: is)?)\s+€\s*(\d+(?:[.,]\d+)?)\s+per\s+(parcel|order)\b", re.I)
+_TARGET = re.compile(
+    r"\b(?:target(?:ing| is| of)?|mentioned|reference price(?: is)?)\s+€\s*(\d+(?:[.,]\d+)?)"
+    r"\s+per\s+(?:(?:forward|outbound)\s+)?(parcel|order)\b", re.I,
+)
 _WEIGHT_CAP = re.compile(r"\b(?:maximum (?:packed |parcel )?weight(?: is| of)?|all (?:packed )?parcels (?:are|weigh) (?:up to|under|below))\s+(\d+(?:[.,]\d+)?)\s*(kg|g)\b", re.I)
 _DIMENSION_CAP = re.compile(r"\b(?:maximum (?:packed |carton )?dimensions|all (?:packed )?parcels are within)\b", re.I)
 

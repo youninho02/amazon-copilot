@@ -8,6 +8,7 @@ from streamlit.testing.v1 import AppTest
 
 from copilot import extract, feasibility, pricing, reconcile, strategist
 from copilot.assumptions import provisional_verdict
+from copilot.audit import dangerous_goods_export_hold, source_trap_flags
 from copilot.ingest import ingest_file
 from test_extract import _fact, _mock_model
 
@@ -32,8 +33,12 @@ def test_counted_scope_uses_cited_counts_without_model_arithmetic(monkeypatch, f
         assert quote["tier_comparison"]["planning"]["tier"] == "1201-1500"
     elif "Umbral" in filename:
         assert "Lots A and B" in scope["offer"]["lot"]
-        assert quote["premium_comparison"]["fees_per_parcel"] == pytest.approx((125000 * .35 + 45000 * .10) / 670000)
+        fees = quote["premium_comparison"]
+        assert fees["fees_per_parcel"] == pytest.approx((125000 * .35 + 45000 * .10) / 670000)
+        assert fees["target_eur"] == 3.05
+        assert fees["with_fees_eur"]["aggressive"] > fees["target_eur"]
         assert not quote.get("export_hold")
+        assert all(flag.trap.id != "T35" for flag in source_trap_flags(chunks))
     elif "Nube" in filename:
         assert scope["offer"]["regions"] == ["Spanish Peninsula"]
         assert quote["pilot_comparison"]["floor_eur"] > 2.70
@@ -55,6 +60,13 @@ def test_scanned_page_requires_a_readable_copy_and_sets_nurture():
     assert "scan.pdf, Page 1" in scope["read_questions"][0]
     assert not quote["scenarios"]
     assert provisional_verdict(scope, quote, {"rules": []}) == "NURTURE"
+
+
+@pytest.mark.parametrize("clearance", ["No dangerous goods.", "The parcels are non-dangerous.", "No restricted contents."])
+def test_scope_wide_dangerous_goods_clearance_removes_the_hold(clearance):
+    chunks = ingest_file("tender.txt", f"Shipments include aerosols. {clearance}".encode())
+    assert dangerous_goods_export_hold(chunks) is None
+    assert all(flag.trap.id != "T35" for flag in source_trap_flags(chunks))
 
 
 def test_word_profile_can_recover_verified_counts_if_provider_fails(monkeypatch):

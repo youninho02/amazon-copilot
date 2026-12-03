@@ -22,7 +22,9 @@ _CLASSIFICATION_PENDING = re.compile(r"\b(?:unknown|unclassified|unconfirmed|pen
                                      r"unsure|not sure|not yet|if|whether|subject to|some|only some|selected)\b", re.I)
 _OFFERED_PRODUCTS = re.compile(r"\ball (?:offered|in.scope|quoted) (?:skus?|products?|parcels?)\b", re.I)
 _GENERAL_CLEARANCE = re.compile(
-    r"\b(?:no (?:dangerous[ -]goods|restricted contents)|(?:contents|products|parcels)[^.;!?]*\bclassified as non[ -]dangerous)\b",
+    r"\b(?:no (?:dangerous[ -]goods|restricted contents)|(?:contents|products|parcels)\s+(?:are|were)\s+non[ -]dangerous|"
+    r"(?:contents|products|parcels)[^.;!?]*\bclassified as non[ -]dangerous|"
+    r"(?:dangerous[ -]goods|contents) classification\s*[:,]\s*non[ -]dangerous)\b",
     re.I,
 )
 _PROHIBITED_CLASS = re.compile(r"\bcategory\s*2\b", re.I)
@@ -114,6 +116,8 @@ def source_trap_flags(chunks: list[Chunk]) -> list[SourceTrapFlag]:
     checks = [(trap, _SOURCE_TRIGGERS.get(int(trap.id[1:])), None) for trap in accepted_traps()]
     matches = []
     for trap, pattern, corroboration in [*checks, *_ADDITIONAL_CHECKS]:
+        if trap.id == "T35" and not dangerous_goods_export_hold(chunks):
+            continue
         if not pattern or (corroboration and not any(re.search(corroboration, c["text"], re.I) for c in chunks)):
             continue
         for chunk in chunks:

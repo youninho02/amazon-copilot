@@ -82,7 +82,8 @@ def assess(case, profile, scope, pricing, win, draft, flags, *, used_template, r
             passed = (draft.verdict == "GO PARTIAL" and daily == 1836 and amounts.get("low") == 670000
                       and "Lots A and B" in (draft.lot or "") and not held
                       and isclose(premiums.get("fees_per_parcel", 0), 48250 / 670000)
-                      and premiums.get("target_eur") == 3.05)
+                      and premiums.get("target_eur") == 3.05 and "T35" not in observed_flags
+                      and any(item.kind == "deadline" and item.status == "passed" for item in reconciliation.checks.date_findings))
         elif case == "Nube y Hilo":
             pilot = pricing.get("pilot_comparison", {})
             passed = (draft.verdict == "GO PARTIAL" and amounts == {"low": 10200, "high": 10800}
