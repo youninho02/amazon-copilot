@@ -71,7 +71,7 @@ def test_source_scope_is_normalized_before_pricing(monkeypatch, filename, headli
 
 
 def test_partition_cannot_clear_another_forbidden_flow():
-    chunks = ingest_file("facts.txt", b"UN2037 gas cartridges. Other parcels contain ADR class 2 gases.")
+    chunks = ingest_file("facts.txt", b"UN2037 gas cartridges. Other ADR class 2 products require a specialist carrier.")
     first = chunks[0]
     scoped = {"excluded_sources": [[first["doc"], first["section"], "UN2037 gas cartridges."]]}
     assert dangerous_goods_export_hold(chunks, partition=scoped)
@@ -86,6 +86,30 @@ def test_legacy_demo_profile_gets_defaults_with_new_schema():
     profile = extract.OpportunityProfile.model_validate(payload)
     assert profile.extraction_notice is None
     assert profile.scope_observations == []
+
+
+def test_word_extraction_retries_once_on_the_same_click(monkeypatch):
+    chunks = _chunks("Opportunity4_UmbralLiving.docx")
+    response = _mock_model(monkeypatch)
+    good = response.return_value
+    response.side_effect = [RuntimeError("Transient extraction error"), good]
+    profile = extract.extract_profile(chunks)
+    assert response.call_count == 2
+    assert profile.extraction_notice is None
+
+
+def test_session_discards_previous_build_without_breaking_offline_demo():
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_file(str(SAMPLES.parents[1] / "app.py"), default_timeout=45)
+    app.session_state.analysis_build = "stale-build"
+    app.session_state.saved_analyses = {"old": {"opportunity_profile": {"legacy": True}}}
+    app.run()
+    assert "old" not in app.session_state.saved_analyses
+    next(b for b in app.button if b.label == "Load demo: Pink Papaya").click().run()
+    decision = next(tab for tab in app.tabs if tab.label == "Decision")
+    assert any(item.value == "GO" for item in decision.subheader)
+    assert any(metric.label == "Recommended scenario" and metric.value == "Balanced" for metric in decision.metric)
 
 
 def test_classified_region_uses_verified_original_label(monkeypatch):

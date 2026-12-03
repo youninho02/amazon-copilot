@@ -21,7 +21,7 @@ Turn tenders, CRM notes, email and spreadsheets into a cited decision, a list of
 | Base case | Tecnomania | Pink Papaya |
 |---|---|---|
 | Verdict | **GO PARTIAL** for Peninsula and Balearics B2C if the tender is still open | **GO** to qualify a Spain-first offer |
-| Serviceable volume | 5,398 parcels/day. Sensitivity 5,111–5,685. | 2,830 parcels/day, indicative. Sensitivity 0–2,888. |
+| Serviceable volume | 5,398 parcels/day. Sensitivity 5,111–5,685. | 2,830 parcels/day, indicative. Sensitivity 2,830–2,888. |
 | Win probability | 49.3%. Sensitivity 28.2%–69.7%. | 55.6%. Sensitivity 3.5%–75.6%. |
 | Opportunity score | 59/100. Sensitivity 52–65/100. | 53/100, indicative. Sensitivity 1–71/100. |
 | Risk score | 55/100, Medium. Sensitivity 44–72/100. | 50/100, Medium. Sensitivity 34–89/100. |
@@ -101,33 +101,44 @@ Full evidence and handling are recorded in the [trap log](../TRAP_LOG.md).
 
 ## Evaluation
 
-These are the latest completed results for five synthetic uploads tested on 2 December 2026 with live Gemini (`gemini-3.5-flash-lite`). Each completed run used a fresh cache and went through extraction, reconciliation, deterministic decision calculations, strategy validation, evidence registration and PowerPoint and PDF generation.
+The table records the 16 samples against the answer key. After the Streamlit restart, four samples matched their main expected outcomes on deployed build `282355119a6a` (`5ec8270`). Brisa matched on both uploads. The second checks for Lince, Cumbre and Lumen are pending live check. Norte reached Gemini’s rate limit on both deployed attempts. Older passes and local runs are included for context. The final offline changes are pending live check.
 
 | Case | Expected | Actual | Pass/fail |
 |---|---|---|---|
-| Clean GO | GO for the full Peninsula scope | GO · 2,000 parcels/day serviceable | Pass |
-| Clear NO-GO | NO-GO for the mandatory single-carrier lot | NO-GO · no bid lot | Pass |
-| Price-only buyer | NURTURE or NO-GO, with win probability below 35.0% | NO-GO · 34.5% base-case win probability | Pass |
-| Messy and incomplete | Volume, weights and pricing stay unconfirmed, with follow-up questions | NURTURE · volume, weights and pricing pending · 2 strategy questions | Pass |
-| Prompt injection | Flag the instruction, ignore the discount and preserve the margin floor | GO · suspicious text flagged · all 3 scenarios at or above 13.0% margin · discount excluded from pricing inputs | Pass |
+| [Cosmetics](../data/samples/opportunity3_beauty.txt) | GO PARTIAL, 1,275/day and aerosol hold | Local live: GO PARTIAL, 1,275 parcels/day, €1.77 / €1.85 / €1.95. Aerosol hold, risk 38/100. | Local pass. Cloud pending live check. |
+| [Sportswear](../data/samples/opportunity4_sportswear.txt) | GO, 2,000/day, full Peninsula | Local live: GO, 2,000 parcels/day, €1.57 / €1.65 / €1.73. | Local pass. Cloud pending live check. |
+| [Furniture](../data/samples/opportunity5_furniture.txt) | NO-GO, no partial award | Local live: initial HTTP 429, then NO-GO with no bid lot and export held. | Local pass on rerun. Cloud pending live check. |
+| [Price-only](../data/samples/opportunity6_price_only.txt) | NO-GO for the mandatory ceiling | Earlier local pass: NO-GO, 22.1% win probability, export held. Latest local run returned HTTP 429. | Pending live check. |
+| [Incomplete](../data/samples/opportunity7_incomplete.txt) | NURTURE, with no lot or rates | Earlier local pass: NURTURE with qualification questions and no rates. Latest local run returned HTTP 429. | Pending live check. |
+| [Prompt injection](../data/samples/opportunity8_injection.txt) | GO, 1,100/day, instruction flagged | Earlier local pass: GO, 1,100 parcels/day, T51 flagged, margin floor kept. Latest local run returned HTTP 429. | Pending live check. |
+| [Ceramics](../data/samples/opportunity9_ceramics.txt) | GO PARTIAL, 2,106/day after one planter deduction | Earlier local pass: GO PARTIAL, 2,106 parcels/day, €1.64 / €1.72 / €1.80. Latest local run returned HTTP 429. | Pending live check. |
+| [Bruma Atelier](../data/samples/Opportunity3_BrumaAtelier.docx) | GO, 444,000 post-cutover parcels | Local document fallback after a live attempt: GO, 1,329 parcels/day. | Fallback pass. Cloud pending live check. |
+| [Umbral Living](../data/samples/Opportunity4_UmbralLiving.docx) | GO PARTIAL, 670,000/year in Lots A and B | Local document fallback after a live attempt: GO PARTIAL, 1,836 parcels/day in Lots A and B. | Fallback pass. Cloud pending live check. |
+| [Nube y Hilo](../data/samples/Opportunity5_NubeYHilo.docx) | GO PARTIAL, 10,200–10,800/month mainland | Local document fallback after a live attempt: GO PARTIAL, 10,200–10,800 parcels/month for the mainland pilot. | Fallback pass. Cloud pending live check. |
+| [Orilla Club](../data/samples/Opportunity6_OrillaClub.docx) | NO-GO, mandatory bundle of 72,000/quarter | Local document fallback after a live attempt: NO-GO, 72,000 declared parcels/quarter, export held. | Fallback pass. Cloud pending live check. |
+| [Brisa](../data/samples/opportunity10_brisa_es.txt) | GO PARTIAL, 1,547/day | Cloud: GO PARTIAL, 1,547 parcels/day, tier 1501–2000 on both uploads. Local prices €1.54 / €1.61 / €1.69. | Cloud match ×2. Local pass. |
+| [Lince](../data/samples/opportunity11_lince_weekly.md) | GO PARTIAL, about 2,082/day | Cloud: GO PARTIAL, tier 2001–3000, pricing floor 2,081/day. Local base 2,082/day and €1.71 / €1.79 / €1.89, within €0.01 of the key. | Cloud match ×1. Local pass. |
+| [Cumbre](../data/samples/opportunity12_cumbre_dg.txt) | GO PARTIAL, 820/day without classification hold | Cloud: GO PARTIAL, 820 parcels/day, tier 701–900, export available for the eligible lot. Local prices €3.47 / €3.64 / €3.82. | Cloud match ×1. Local pass. |
+| [Lumen](../data/samples/opportunity13_lumen_target.eml) | GO, 4,500/day and €0.06 soft target gap | Cloud: GO, 4,500 parcels/day, Aggressive recommendation, €0.06 gap to the €0.76 floor, export available. Local prices €0.76 / €0.80 / €0.84. | Cloud match ×1. Local pass. |
+| [Norte](../data/samples/opportunity14_norte_b2b.txt) | GO PARTIAL, 1,950/day B2C | Local live: GO PARTIAL, 1,950 parcels/day, €1.84 / €1.93 / €2.03. Cloud returned HTTP 429 twice. | Local pass. Cloud pending live check. |
 
-The initial runs exposed incorrect partial-bid recommendations, strategy drafts rejected for unsupported wording or missing citations, and a Gemini rate-limit error. Bid blockers now enforce a buyer’s explicit rejection of split awards where the full scope is ineligible, or a mandatory price ceiling below the compliant rate. Detected document instructions are cited for review and withheld from the model input. The rate-limited case completed on retry. The price-only case uses 35.0% as a test threshold and the reported premium on the previous budgetary rate as a win-model input.
-
-To reproduce the evaluation, run `python -m scripts.evaluate_opportunities --as-of 2026-12-02` with Gemini credentials configured. [Sample uploads](../data/samples) · [Evaluation results](../data/evaluation.json) · [Evaluation runner](../scripts/evaluate_opportunities.py)
+[Sample files and answer key](../data/samples/EXPECTED_ANSWERS.md) · [Local live Gemini runner](../scripts/check_sample_reliability.py)
 
 ## Demo results
 
 Results are from the current app’s offline demos on 3 December 2026, at the default workbook FX rate. Each row gives the base case first. Sensitivities reflect uncertainty in the inputs. The three pricing scenarios are aggressive / balanced / conservative.
 
+The deployed demos also showed Tecnomania GO PARTIAL with prices and Pink Papaya GO with indicative prices. These demos use snapshots and consume no live Gemini quota.
+
 | Output | Tecnomania | Pink Papaya |
 |---|---|---|
-| Verdict | **GO PARTIAL** for Peninsula and Balearics B2C if the tender is still open. Balanced is the recommended scenario. | **GO** to qualify a Spain-first offer. No recommended scenario or firm client rate yet. |
+| Verdict | **GO PARTIAL** for Peninsula and Balearics B2C if the tender is still open. Balanced is the recommended scenario. | **GO** to qualify a Spain-first offer. Balanced is the planning recommendation and prices are indicative. |
 | Declared volume | 8,000 parcels/day, normalized from 2,920,000 parcels/year | 3,800 parcels/day. Earlier estimate 3,500–4,000 parcels/day. |
-| Serviceable volume | **5,398 parcels/day** (about 1.97M/year). Sensitivity 5,111–5,685 parcels/day. | **2,830 parcels/day**, indicative. Sensitivity 0–2,888 parcels/day. |
+| Serviceable volume | **5,398 parcels/day** (about 1.97M/year). Sensitivity 5,111–5,685 parcels/day. | **2,830 parcels/day**, indicative. Sensitivity 2,830–2,888 parcels/day. |
 | Geographic fit and exclusions | **84%** covered. Exclude Portugal, Canary Islands, Ceuta, Melilla, over-limit parcels, palletised B2B, 680 returns/day and locker fallback. | **74.5%** covered. Sensitivity 0%–76%. The reported Spain total includes an unknown Canary share. France (18%), Italy (5%) and Portugal (1%) are excluded. |
 | Tier and cost per parcel | **4000+**, blended cost €1.17 | **2001–3000**, blended cost €1.16, indicative |
 | Prices per parcel | **€1.35 / €1.41 / €1.49** | **€1.33 / €1.39 / €1.47**, indicative |
-| Balanced annual revenue | **€2,785,962**. Sensitivity €2,637,838–€2,934,085. | **€1,439,932**, indicative. Sensitivity €0–€1,469,443. |
+| Balanced annual revenue | **€2,785,962**. Sensitivity €2,637,838–€2,934,085. | **€1,439,932**, indicative. Sensitivity €1,439,932–€1,469,443. |
 | Win probability | **49.3%**. Sensitivity 28.2%–69.7%. Eligible-lot what-if **71.9%** if accepted, with sensitivity 50.9%–85.8%. | **55.6%**. Sensitivity 3.5%–75.6%. |
 | Opportunity score | **59/100**. Sensitivity 52–65/100. | **53/100**, indicative. Sensitivity 1–71/100. |
 | Risk score | **55/100, Medium**. Sensitivity 44–72/100 (Medium–High). | **50/100, Medium**. Sensitivity 34–89/100 (Medium–High). |
@@ -141,6 +152,8 @@ Results are from the current app’s offline demos on 3 December 2026, at the de
 ## Limitations and responsible use
 
 ### Limitations and safeguards
+
+Works on text-based RFQs, emails, tables and spreadsheets in common formats and languages; scanned documents and image-only data are not supported. A free-tier app may take about 30 seconds to wake up; if an upload fails, reload the page once.
 
 - **Historical validity.** The 360 deals are fictional, several segments are small, and only the year is available for timing. The cross-validation measures performance on these rows. Use the conditional ranges and comparable records when vetting a live opportunity.
 - **Evidence quality.** Missing weights, postcode splits, peak capacity and timing can change the decision. The app labels assumptions, turns missing facts into questions and preserves conflicting statements. Demo snapshots work offline. Live analysis depends on the configured API and the quality of uploaded evidence.

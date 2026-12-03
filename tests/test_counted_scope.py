@@ -107,6 +107,7 @@ def test_stated_maximum_qualifies_and_unitless_dimensions_hold_pricing(monkeypat
 
 @pytest.mark.parametrize("filename, verdict", [
     ("Opportunity4_UmbralLiving.docx", "GO PARTIAL"),
+    ("Opportunity5_NubeYHilo.docx", "GO PARTIAL"),
     ("Opportunity6_OrillaClub.docx", "NO-GO"),
 ])
 def test_word_upload_reaches_a_cited_decision_on_first_click_if_provider_fails(monkeypatch, filename, verdict):
@@ -123,3 +124,7 @@ def test_word_upload_reaches_a_cited_decision_on_first_click_if_provider_fails(m
     decision = next(tab for tab in app.tabs if tab.label == "Decision")
     assert any(item.value == verdict for item in decision.subheader)
     assert any("Only facts recoverable" in item.value for item in decision.warning)
+    if "Nube" in filename:
+        follow_ups = next(tab for tab in app.tabs if tab.label == "Strategy & Follow-ups")
+        email = "\n".join(item.value for item in follow_ups.code)
+        assert all(text in email for text in ("frames by destination lane", "biggest dispatch day", "API implementation date"))

@@ -162,7 +162,9 @@ def dangerous_goods_export_hold(chunks: list[Chunk], *, partition=None) -> str |
             text = clause[:safe.start()] + clause[safe.end():] if safe else clause
             names = [name for name, pattern in _PRODUCT_PATTERNS.items() if pattern.search(text)]
             prohibited = _PROHIBITED_CLASS.search(clause)
-            if partition and names and re.search(r"\b(?:specialist|separate) carrier\b", clause, re.I):
+            if partition and names and not prohibited and re.search(r"\b(?:specialist|separate) carrier\b", clause, re.I) and not re.search(
+                r"%|\b(?:contains?|includes?|classified|additional|also|other|new|more)\b", clause, re.I
+            ):
                 matched = [quote for doc, section, quote in partition.get("excluded_sources", ())
                            if doc == chunk["doc"] and section == chunk["section"]]
                 if matched and all(any(_PRODUCT_PATTERNS[name].search(quote) for quote in matched) for name in names):

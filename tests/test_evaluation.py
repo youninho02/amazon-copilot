@@ -103,7 +103,7 @@ def test_upload_shows_suspicious_sentence_in_both_tabs_and_hides_pricing_for_nur
     assert any("daily parcel volume" in item.value for item in tabs["Strategy & Follow-ups"].code)
 
 
-def test_backtest_and_project_document_display_the_same_live_evaluation():
+def test_backtest_preserves_historical_results_and_report_covers_all_samples():
     rows = json.loads((ROOT / "data/evaluation.json").read_text(encoding="utf-8"))["rows"]
     assert len(rows) == 5
     app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=45).run()
@@ -112,4 +112,8 @@ def test_backtest_and_project_document_display_the_same_live_evaluation():
     table = next(item.value for item in backtest.dataframe if "Pass/fail" in item.value)
     assert table.to_dict(orient="records") == rows
     document = (ROOT / "docs/PROJECT_DOCUMENT.md").read_text(encoding="utf-8")
-    assert all("| " + " | ".join(row.values()) + " |" in document for row in rows)
+    evaluation = document.split("## Evaluation", 1)[1].split("## Demo results", 1)[0]
+    samples = [path for path in (ROOT / "data/samples").iterdir()
+               if path.name.casefold().startswith("opportunity")]
+    assert len(samples) == 16
+    assert all(f"../data/samples/{path.name}" in evaluation for path in samples)
