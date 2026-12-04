@@ -115,6 +115,7 @@ def test_demo_buttons_complete_without_raw_packs_or_gemini(monkeypatch):
     scenarios = next(item.value for item in pricing.dataframe if "Target margin" in item.value)
     assert list(scenarios["Target margin"]) == ["13.0%", "17.0%", "21.0%"]
     assert list(scenarios["Price per parcel"]) == ["€1.33", "€1.39", "€1.47"]
+    assert scenarios.set_index("Scenario").loc["Balanced", "Revenue sensitivity"] == "€1,439,932–€1,469,443"
     assert any("Canary share is unknown" in item.value for item in pricing.text)
     assert not pricing.get("download_button")
 
@@ -126,6 +127,26 @@ def test_demo_buttons_complete_without_raw_packs_or_gemini(monkeypatch):
     assert list(rows["Expected annual contribution"]) == ["€233,853", "€136,173"]
     assert list(rows["Pricing basis"]) == ["Modeled", "Indicative"]
     client.assert_not_called()
+
+
+def test_pricing_table_renders_sensitivity_when_a_scenario_range_is_missing():
+    app = AppTest.from_string('''
+from app import _show_opportunity_pricing
+from copilot.demo import load_demo_snapshot
+from copilot.feasibility import assess_profile
+from copilot.pricing import price_opportunity
+
+demo = load_demo_snapshot("Pink Papaya")
+scope = assess_profile(demo.profile, demo.reconciliation, chunks=demo.chunks)
+report = price_opportunity(scope, demo.chunks)
+report["base_case"]["scenarios"]["balanced"]["annual_revenue_eur"] = None
+_show_opportunity_pricing(report, scope, "GO")
+''', default_timeout=45).run()
+    assert not app.exception
+    scenarios = next(item.value for item in app.dataframe if "Revenue sensitivity" in item.value)
+    assert list(scenarios["Revenue sensitivity"]) == [
+        "€1,373,824–€1,401,980", "€1,439,932–€1,469,443", "€1,513,272–€1,544,286",
+    ]
 
 
 def test_rate_limited_upload_can_open_an_offline_snapshot(monkeypatch):

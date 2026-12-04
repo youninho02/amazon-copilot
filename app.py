@@ -533,6 +533,17 @@ def _rate_card_csv(client_rates, add_ons, offered_regions):
     return output.getvalue().encode("utf-8-sig")
 
 
+def _revenue_sensitivity_text(scenario, scope) -> str:
+    bounds = scenario.get("annual_revenue_eur")
+    if bounds is None:
+        volumes = scope.get("serviceable") or {}
+        if volumes.get("low") is not None and volumes.get("high") is not None:
+            evidence = scope.get("count_evidence", {})
+            days = evidence["days"] if evidence.get("partial_year") else 365
+            bounds = {key: round(volumes[key] * scenario["price_eur"] * days) for key in ("low", "high")}
+    return range_text(bounds, euro_total)
+
+
 def _show_opportunity_pricing(report, scope, verdict=None) -> None:
     if report is None:
         st.info("Extract an opportunity profile to see the scenarios and rate card.")
@@ -596,7 +607,7 @@ def _show_opportunity_pricing(report, scope, verdict=None) -> None:
                 ("Service-period revenue" if scope.get("count_evidence", {}).get("partial_year") else "Annual revenue"):
                 euro_total(base['scenarios'][name]['base_annual_revenue_eur']) if base else
                 range_text(item["annual_revenue_eur"], euro_total),
-                **({"Revenue sensitivity": range_text(item["annual_revenue_eur"], euro_total)} if base else {}),
+                **({"Revenue sensitivity": _revenue_sensitivity_text(item, scope)} if base else {}),
                 "Annual contribution": range_text(item["annual_contribution_eur"], euro_total),
                 "Total contract value (flat-rate estimate)": range_text(item["contract_value_eur"], euro_total),
                 "Negotiation use": item["rationale"],
