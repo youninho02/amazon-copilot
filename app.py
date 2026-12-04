@@ -24,6 +24,7 @@ from copilot.extract import OpportunityEvidence, OpportunityProfile, ReportedFac
 from copilot.feasibility import _mix, _reported, assess_profile
 from copilot.historical import HIST, PERCENT_UNITS, load_history
 from copilot.ingest import FILE_TYPES, IngestError, ingest_file
+from copilot.internal_brief import internal_summary_pdf
 from copilot.llm import GeminiAuthenticationError, GeminiRateLimitError, MissingAPIKeyError, configured_model
 from copilot.manager_view import manager_sentences, recommended_option
 from copilot.pipeline import explain_ranking, rank_entries, ranking_metrics, snapshot
@@ -933,6 +934,12 @@ def _decision_tab(strategy_input, draft, score, scope, pricing, win, risk, chang
         st.subheader("Summary for managers", anchor=False)
         for sentence in manager_sentences(verdict, draft, scope, pricing, win, risk, deadline=warning):
             st.markdown(sentence)
+        company = strategy_input.get("profile", {}).get("company", {}).get("value")
+        st.download_button(
+            "Download internal summary (PDF)",
+            data=internal_summary_pdf(company, verdict, scope, pricing, win, risk, draft, won_deals, evidence, deadline=warning),
+            file_name="amazon-shipping-internal-summary.pdf", mime="application/pdf", on_click="ignore",
+        )
     if verdict in ("GO", "GO PARTIAL"):
         _show_similar_wins(won_deals, compact=True)
     _show_suspicious_instructions(flags)

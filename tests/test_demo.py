@@ -19,6 +19,7 @@ def assert_required_outputs(app):
     decision = tab("Decision")
     strategy = tab("Strategy & Follow-ups")
     assert any(item.value == "Summary for managers" for item in decision.subheader)
+    assert any(item.proto.label == "Download internal summary (PDF)" for item in decision.get("download_button"))
     assert any(item.value == "**Executive summary**" for item in decision.markdown)
     decision_metrics = {metric.label: metric.value for metric in decision.metric}
     score, denominator = decision_metrics["Opportunity score"].split("/")
