@@ -1,20 +1,24 @@
-# Starter pack
-- AGENTS.md, PRD.md, CONTEXT.md: context files for Codex.
-- TRAP_LOG.md: every inconsistency found in the challenge materials.
-- CODEX_PROMPTS.md: ten build prompts, in order.
-- copilot/: tested reference code for pricing, feasibility and win probability.
-- data/: cost_table.csv (workbook flattened to EUR), historical_clean.csv, win_model.json.
-- tests/: run `python -m pytest -q`.
-Put the original challenge files in data/raw/ (do not commit them to a public repo: they are marked confidential).
+# Amazon Shipping Enterprise Opportunity Copilot
+
+This Streamlit app helps business developers assess a shipping opportunity from RFQs, emails, and spreadsheets. It cites the evidence it uses, identifies the parcels Amazon Shipping can serve, compares pricing scenarios, estimates win probability and risk, and drafts client follow-ups and a proposal.
+
+[Open the Streamlit app](https://amazon-copilot-group2.streamlit.app/)
+
+Academic exercise for the IE x Amazon Shipping Industry Challenge 2026; all data is fictional.
 
 ## Run the app
 
-Use Python 3.11 and run `python -m pip install -r requirements.txt`, then `python -m streamlit run app.py` from the repository root. Upload the files for one opportunity and select **Analyse opportunity** to run the full analysis. The two **Load demo** buttons use curated, source-cited snapshots under `data/cache/`. They work without the original source packs or a Gemini key. Deadline statuses are refreshed when you open a demo. Live analysis uses `GEMINI_API_KEY` and optional `GEMINI_MODEL` from the environment or `.streamlit/secrets.toml`. The default is `gemini-3.5-flash-lite`. If a rate limit persists after retrying, use either **Load demo** button to continue offline.
+From the repository root, use Python 3.11. These commands are for PowerShell. On macOS or Linux, activate the environment with `source .venv/bin/activate` instead.
 
-## Streamlit Community Cloud
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+python -m streamlit run app.py
+```
 
-In the authorized exercise environment, use a private repository and restrict viewer access to the exercise participants. Include the two demo snapshots, which contain excerpts from the challenge documents. Keep the originals in `data/raw/`, local credentials, and runtime model caches out of the deployment repository.
+The **Load demo** buttons work without an API key. To analyse your own files, set `GEMINI_API_KEY` in your environment or in `.streamlit/secrets.toml`. Keep credentials and the original challenge files out of Git. Run the tests with `python -m pytest -q`.
 
-Set `app.py` as the entry point, select Python 3.11 in Advanced settings, and add `GEMINI_API_KEY` under Secrets if live analysis is enabled. The root `requirements.txt` supplies the Python dependencies. PowerPoint and PDF exports run in Python.
+## Tech stack
 
-[Community Cloud deployment](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/deploy) · [Secrets management](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/secrets-management)
+Python 3.11, Streamlit, Google Gemini, Pydantic, pandas, scikit-learn, Plotly, pdfplumber, python-docx, openpyxl, and python-pptx.
