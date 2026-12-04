@@ -18,6 +18,7 @@ def assert_required_outputs(app):
 
     decision = tab("Decision")
     strategy = tab("Strategy & Follow-ups")
+    assert any(item.value == "Summary for managers" for item in decision.subheader)
     assert any(item.value == "**Executive summary**" for item in decision.markdown)
     decision_metrics = {metric.label: metric.value for metric in decision.metric}
     score, denominator = decision_metrics["Opportunity score"].split("/")
@@ -25,17 +26,17 @@ def assert_required_outputs(app):
     assert float(decision_metrics["Win probability"].removesuffix("%")) >= 0
     score, denominator = decision_metrics["Risk score"].split("/")
     assert 0 <= int(score) <= 100 and denominator == "100"
-    assert sum("Sensitivity" in item.value for item in decision.caption) >= 3
+    assert sum("Range" in item.value for item in decision.caption) >= 3
     assert {metric.label for metric in tab("Risk").metric} >= {"Operational", "Commercial", "Financial"}
     table = next(item.value for item in tab("Pricing").dataframe if {"Scenario", "Price per parcel"} <= set(item.value))
     assert list(table["Scenario"]) == ["Aggressive", "Balanced", "Conservative"]
     prices = list(table["Price per parcel"])
     assert all(price.startswith("€") for price in prices)
     assert any(item.value == "Commercial strategy" for item in strategy.subheader)
-    assert any(item.value == "Ranked follow-ups" for item in strategy.subheader) and strategy.code
+    assert any(item.value == "Questions to ask first" for item in strategy.subheader) and strategy.code
     win = tab("Win Probability")
-    assert next(item.value for item in win.metric if item.label == "Modelled win probability") == decision_metrics["Win probability"]
-    assert any("Sensitivity" in item.value for item in win.caption)
+    assert next(item.value for item in win.metric if item.label == "Estimated win probability") == decision_metrics["Win probability"]
+    assert any("Range" in item.value for item in win.caption)
     assert next(item.value for item in tab("Risk").metric if item.label == "Risk out of 100") == decision_metrics["Risk score"]
     assert any(len(item.value.get("Deal ID", [])) == 10 for item in win.dataframe)
 
@@ -110,13 +111,13 @@ def test_demo_buttons_complete_without_raw_packs_or_gemini(monkeypatch):
     assert values["Win probability"] == "55.6%" and values["Opportunity score"] == "53/100"
     assert not any("automatic no-go threshold" in item.value for item in decision.error)
     pricing = next(tab for tab in app.tabs if tab.label == "Pricing")
-    assert any("INDICATIVE, based on assumptions" in item.value for item in pricing.warning)
+    assert any("Estimate (to be confirmed)" in item.value for item in pricing.warning)
     assert any("AUTO NO-GO · 8.4%" in item.value for item in pricing.error)
-    scenarios = next(item.value for item in pricing.dataframe if "Target margin" in item.value)
-    assert list(scenarios["Target margin"]) == ["13.0%", "17.0%", "21.0%"]
+    scenarios = next(item.value for item in pricing.dataframe if "Target profit after costs (%)" in item.value)
+    assert list(scenarios["Target profit after costs (%)"]) == ["13.0%", "17.0%", "21.0%"]
     assert list(scenarios["Price per parcel"]) == ["€1.33", "€1.39", "€1.47"]
     balanced = scenarios.set_index("Scenario").loc["Balanced"]
-    assert balanced["Revenue sensitivity"] == "€1,439,932–€1,469,443"
+    assert balanced["Revenue range"] == "€1,439,932–€1,469,443"
     assert balanced["Total contract value (flat-rate estimate)"] == "Contract term unconfirmed"
     assert any("Canary share is unknown" in item.value for item in pricing.text)
     assert not pricing.get("download_button")
@@ -126,8 +127,8 @@ def test_demo_buttons_complete_without_raw_packs_or_gemini(monkeypatch):
     rows = next(tab for tab in app.tabs if tab.label == "Pipeline").dataframe[0].value
     assert list(rows["Opportunity"]) == ["Tecnomania", "Pink Papaya"]
     assert list(rows["Rank"]) == [1, 2]
-    assert list(rows["Expected annual contribution"]) == ["€233,853", "€136,173"]
-    assert list(rows["Pricing basis"]) == ["Modeled", "Indicative"]
+    assert list(rows["Expected annual profit after costs"]) == ["€233,853", "€136,173"]
+    assert list(rows["Pricing basis"]) == ["Estimated", "Estimate (to be confirmed)"]
     client.assert_not_called()
 
 
@@ -145,8 +146,8 @@ report["base_case"]["scenarios"]["balanced"]["annual_revenue_eur"] = None
 _show_opportunity_pricing(report, scope, "GO")
 ''', default_timeout=45).run()
     assert not app.exception
-    scenarios = next(item.value for item in app.dataframe if "Revenue sensitivity" in item.value)
-    assert list(scenarios["Revenue sensitivity"]) == [
+    scenarios = next(item.value for item in app.dataframe if "Revenue range" in item.value)
+    assert list(scenarios["Revenue range"]) == [
         "€1,373,824–€1,401,980", "€1,439,932–€1,469,443", "€1,513,272–€1,544,286",
     ]
 

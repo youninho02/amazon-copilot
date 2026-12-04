@@ -109,7 +109,7 @@ def test_session_discards_previous_build_without_breaking_offline_demo():
     next(b for b in app.button if b.label == "Load demo: Pink Papaya").click().run()
     decision = next(tab for tab in app.tabs if tab.label == "Decision")
     assert any(item.value == "GO" for item in decision.subheader)
-    assert any(metric.label == "Recommended scenario" and metric.value == "Balanced" for metric in decision.metric)
+    assert any(metric.label == "Recommended pricing option" and metric.value == "Balanced" for metric in decision.metric)
 
 
 def test_classified_region_uses_verified_original_label(monkeypatch):

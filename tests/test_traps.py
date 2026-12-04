@@ -496,7 +496,7 @@ def test_beauty_email_thread_runs_the_whole_pipeline_after_renaming(monkeypatch,
     strategy_model.assert_called_once()
     win_tab = next(tab for tab in app.tabs if tab.label == "Win Probability")
     profile_tab = next(tab for tab in app.tabs if tab.label == "Profile & Contradictions")
-    assert any("Price is the cited primary reason" in warning.value for warning in win_tab.warning)
+    assert any("Price is the client’s main reason" in warning.value for warning in win_tab.warning)
     assert any("Normal daily parcel volume" == item.value for item in profile_tab.text)
     assert any("aerosol" in str(quote) for table in profile_tab.dataframe for quote in table.value.get("Quote", []))
     pricing_tab = next(tab for tab in app.tabs if tab.label == "Pricing")

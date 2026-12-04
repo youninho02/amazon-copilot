@@ -43,6 +43,74 @@ def volume(value):
     return f"{whole(value)} parcels/day"
 
 
+ESTIMATE_LABEL = "Estimate (to be confirmed)"
+MOST_LIKELY_HELP = "The single set of inputs used for planning. The range shows what could change."
+PRICE_BAND_HELP = "The daily parcel volume group used to look up delivery costs."
+PARCELS_HELP = "Parcels within the delivery area, size, weight and service we can offer."
+PROFIT_HELP = "Money left after the costs of providing the delivery service."
+
+_PLAIN_WORDS = {
+    "serviceable parcels/day": "parcels we can deliver per day",
+    "serviceable volume": "parcels we can deliver",
+    "serviceable annual revenue": "annual revenue on parcels we can deliver",
+    "serviceable parcels": "parcels we can deliver",
+    "serviceable": "eligible for delivery",
+    "indicative": "estimate (to be confirmed)",
+    "modeled": "estimated",
+    "modelled": "estimated",
+    "modeling": "estimating",
+    "modelling": "estimating",
+    "sensitivity": "range",
+    "base-case": "most likely",
+    "base case": "most likely estimate",
+    "base points": "most likely points",
+    "base score": "most likely score",
+    "contribution margin": "profit after costs as a share of revenue",
+    "contribution": "profit after costs",
+    "guardrails": "pricing rules",
+    "guardrail": "pricing rule",
+    "wrong-tier": "wrong volume band",
+    "tiers": "volume bands",
+    "tier": "volume band",
+    "blockers": "reasons to stop",
+    "blocker": "reason to stop",
+    "extraction": "reading the files",
+    "extracted": "read from the files",
+    "reconciliation": "comparison of sources",
+    "reconcile": "check for disagreements",
+    "fallback": "backup summary",
+    "log-odds span": "effect on the win calculation",
+    "log-odds": "odds calculation",
+    "geographic fit": "share in our delivery area",
+    "incumbent": "current carrier",
+    "primary pain": "main delivery problem",
+    "peak multiplier": "parcel volumes on the busiest days",
+    "peak capacity evidence": "unconfirmed capacity on the busiest days",
+    "conflicting stakeholders": "decision-makers disagree on what to offer",
+    "peak collapse": "delivery problems at peak times",
+    "b2c home delivery": "home delivery to consumers",
+    "b2b requirement": "business delivery requirement",
+    "bundled award": "contract covering every group",
+    "b2b": "business-to-business",
+    "b2c": "consumer",
+    "pudo": "pickup points",
+}
+_PLAIN = re.compile(
+    r"\b(?:" + "|".join(re.escape(term) for term in sorted(_PLAIN_WORDS, key=len, reverse=True)) + r")\b",
+    re.I,
+)
+
+
+def plain(text):
+    """Translate presentation terms without editing the underlying facts or quotations."""
+    def replace(match):
+        source = match[0]
+        label = _PLAIN_WORDS[source.lower()]
+        return label[0].upper() + label[1:] if source[0].isupper() and not source.isupper() else label
+
+    return _PLAIN.sub(replace, prose(text))
+
+
 _PERCENT_RANGE = re.compile(r"(?<![\w.])(\d+(?:[.,]\d+)?)(\s*[–—-]\s*|\s+to\s+)(\d+(?:[.,]\d+)?)\s*(?:%|per cent\b|percent\b)", re.I)
 _PERCENT = re.compile(r"(?<![\w.])([+-]?\d+(?:[.,]\d+)?)\s*(?:%|per cent\b|percent\b)", re.I)
 _EURO = re.compile(r"(?:€|\bEUR\s+)(\d+(?:,\d{3})*(?:\.\d+)?)([kKmM](?!\w))?")

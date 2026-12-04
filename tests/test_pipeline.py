@@ -81,7 +81,7 @@ def test_pipeline_keeps_multiple_uploads_and_restores_the_original_analysis(monk
         app.file_uploader[0].set_value([file]).run()
         next(button for button in app.button if button.label == "Analyse opportunity").click().run()
         if index == 0:
-            assert any("Could not reconcile the evidence" in item.value for item in app.error)
+            assert any("Could not compare the sources" in item.value for item in app.error)
             assert app.session_state.opportunity_profile is not None
             assert not app.get("progress")
             strategy.assert_not_called()
@@ -127,9 +127,10 @@ def test_pipeline_ranks_only_active_opportunities_and_displays_blocker(monkeypat
     monkeypatch.setattr(pipeline, "explain_ranking", explanation)
     app.run()
     pipe = next(tab for tab in app.tabs if tab.label == "Pipeline")
-    ranking, not_pursued, qualify_first = (item.value for item in pipe.dataframe)
+    ranking, ranking_details, not_pursued, qualify_first = (item.value for item in pipe.dataframe)
+    assert list(ranking_details["Opportunity"]) == ["Active"]
     assert list(ranking["Opportunity"]) == ["Active"] and list(ranking["Rank"]) == [1]
-    assert list(not_pursued["Verdict"]) == ["NO-GO"] and list(not_pursued["Blocker"]) == ["Buyer rejects a split award."]
+    assert list(not_pursued["Verdict"]) == ["NO-GO"] and list(not_pursued["Reason to stop"]) == ["Buyer rejects a split award."]
     assert list(qualify_first["Opportunity"]) == ["Qualification"]
     assert "Rank" not in not_pursued and "Rank" not in qualify_first
     assert {"Not pursued", "Qualify first"} <= {item.value for item in pipe.subheader}
