@@ -2,6 +2,7 @@
 
 import csv
 import json
+import re
 from datetime import date, datetime, timezone
 from hashlib import sha256
 from io import StringIO
@@ -836,6 +837,29 @@ def _analyse_strategy(strategy_input, offline_snapshot, analyse):
     return draft, used_template
 
 
+def _passed_deadline_warning(findings) -> str | None:
+    passed = [item for item in findings if item["kind"] == "deadline" and item["status"] == "passed"]
+    if not passed:
+        return None
+
+    milestones = []
+    for label, pattern in (
+        ("Submission deadline", r"\b(?:submission deadline|offer submission)\b"),
+        ("award date", r"\baward (?:date|decision)\b"),
+    ):
+        days = sorted({date.fromisoformat(item["date"]) for item in passed if re.search(pattern, item["event"], re.I)})
+        if days:
+            display_dates = ", ".join(f"{day.day} {day:%b %Y}" for day in days)
+            milestones.append(f"{label} ({display_dates})")
+
+    follow_up = "Confirm the tender is still open."
+    if not milestones:
+        return f"A tender deadline has passed. {follow_up} See Profile & Contradictions for dates."
+    summary = " and ".join(milestones)
+    verb = "has" if len(milestones) == 1 else "have"
+    return f"{summary[0].upper()}{summary[1:]} {verb} passed. {follow_up}"
+
+
 def _decision_tab(strategy_input, draft, score, scope, pricing, win, risk, changed_by_bd, flags, used_template):
     _show_suspicious_instructions(flags)
     if strategy_input is None:
@@ -857,10 +881,8 @@ def _decision_tab(strategy_input, draft, score, scope, pricing, win, risk, chang
             st.warning(notice)
         if notice := reconciliation.get("reconciliation_notice"):
             st.info(notice)
-        passed_dates = sorted({item["date"] for item in checks.get("date_findings", ())
-                               if item["kind"] == "deadline" and item["status"] == "passed"})
-        if passed_dates:
-            st.warning(f"Tender deadline passed on {', '.join(passed_dates)}. Confirm the opportunity is still open.")
+        if warning := _passed_deadline_warning(checks.get("date_findings", ())):
+            st.warning(warning)
         for question in scope.get("read_questions", ()):
             st.text(question)
         if required == "NO-GO" and (blocker := pricing.get("bid_blocker")):

@@ -92,6 +92,17 @@ def test_demo_buttons_complete_without_raw_packs_or_gemini(monkeypatch):
         assert app.session_state.opportunity_profile.company.value == name
         assert app.session_state.opportunity_strategy[1].executive_summary
         assert not any(button.label == "Analyse opportunity" for button in app.button)
+        decision = next(tab for tab in app.tabs if tab.label == "Decision")
+        deadline_warnings = [item.value for item in decision.warning if "Confirm the tender is still open" in item.value]
+        if name == "Tecnomania":
+            assert deadline_warnings == [
+                "Submission deadline (11 Sep 2026) and award date (6 Nov 2026) have passed. Confirm the tender is still open."
+            ]
+            profile = next(tab for tab in app.tabs if tab.label == "Profile & Contradictions")
+            timeline = next(item.value for item in profile.dataframe if {"Event", "Date", "Status"} <= set(item.value))
+            assert {"2026-07-01", "2026-07-24", "2026-09-11", "2026-09-25", "2026-10-23", "2026-11-06", "2026-11-27", "2027-01-01"} <= set(timeline["Date"])
+        else:
+            assert not deadline_warnings
         assert_required_outputs(app)
     assert len(app.session_state.pipeline_entries) == 2
     decision = next(tab for tab in app.tabs if tab.label == "Decision")
