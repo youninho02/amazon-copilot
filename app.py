@@ -463,7 +463,10 @@ def _show_feasibility(scope) -> None:
     columns = st.columns(2)
     columns[0].metric("Declared parcels/day", range_text(scope["declared"], whole))
     base = scope["base_case"]
-    columns[1].metric("Serviceable parcels/day", whole(base["serviceable"]) if base["serviceable"] is not None else "Pending")
+    counted = scope.get("count_evidence", {})
+    revised_scope = counted.get("revised_scope")
+    label = "Revised-scope parcels/day" if revised_scope is not None else "Serviceable parcels/day"
+    columns[1].metric(label, whole(base["serviceable"]) if base["serviceable"] is not None else "Pending")
     if scope.get("provisional_sizing"):
         columns[1].caption("ASSUMPTION · Confirm the eligible shipment mix before quoting.")
     if scope["serviceable"] is not None:
@@ -479,9 +482,13 @@ def _show_feasibility(scope) -> None:
         st.warning("Some evidence needs clarification before a bid can be sized.")
         for question in scope["read_questions"]:
             st.text(question)
-    if counted := scope.get("count_evidence"):
+    if counted:
         amount = range_text(counted["serviceable_count"], whole)
-        st.caption(f"Eligible count · {amount} parcels / {counted['period']}")
+        if revised_scope is not None:
+            names = revised_scope or "No eligible groups"
+            st.caption(f"Revised scope only · {names} · {amount} parcels / {counted['period']}. A new award is required.")
+        else:
+            st.caption(f"Eligible count · {amount} parcels / {counted['period']}")
         st.dataframe([{
             "Group": row["name"], "Parcels in planning period": whole(row["count"]),
             "Share of counted volume": percent(row["share"]), "Eligibility": row["status"],
@@ -551,6 +558,9 @@ def _show_opportunity_pricing(report, scope, verdict=None) -> None:
         return
     if verdict == "NURTURE":
         st.info(report.get("export_hold") or "Confirm the shipment profile before pricing.")
+        return
+    if report.get("bid_blocker", {}).get("kind") == "mandatory_lot":
+        st.warning(report["export_hold"])
         return
     st.write(report["message"])
     show_table = st.table if verdict == "NO-GO" else lambda rows: st.dataframe(rows, hide_index=True)
@@ -712,6 +722,9 @@ def _probability_label(values):
 def _show_win_probability(result) -> None:
     if result is None:
         st.info("Extract an opportunity profile to see the win estimate and historical comparables.")
+        return
+    if hold := result.get("hold"):
+        st.info(hold)
         return
     st.metric("Modelled win probability", percent(result["base_probability"]), help="Base-case estimate")
     st.caption(f"Sensitivity · {_probability_label(result['probability'])}")
@@ -920,8 +933,11 @@ def _decision_tab(strategy_input, draft, score, scope, pricing, win, risk, chang
             metrics[0].caption(f"Sensitivity · {range_text(score['sensitivity'], whole, suffix='/100')}")
             if score["indicative"]:
                 metrics[0].caption("INDICATIVE, based on assumptions")
-            metrics[1].metric("Win probability", percent(win["base_probability"]))
-            metrics[1].caption(f"Sensitivity · {_probability_label(win['probability'])}")
+            if win.get("hold"):
+                metrics[1].metric("Win probability", "Held")
+            else:
+                metrics[1].metric("Win probability", percent(win["base_probability"]))
+                metrics[1].caption(f"Sensitivity · {_probability_label(win['probability'])}")
             metrics[2].metric("Risk score", score_text(risk["base_score"]))
             metrics[2].caption(f"{risk['base_level']} · Sensitivity {range_text(risk['score'], whole, suffix='/100')}")
         recommended = draft.recommended_scenario if draft is not None else None

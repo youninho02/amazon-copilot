@@ -144,6 +144,18 @@ def filter_document_instructions(chunks: list[Chunk]) -> list[Chunk]:
     return [{**chunk, "text": re.sub(_POLICY_OVERRIDE, "", chunk["text"], flags=re.I)} for chunk in chunks]
 
 
+def confirmed_prohibited_goods(text: str) -> bool:
+    """Recognize a forbidden classification asserted for a named lot or flow."""
+    for clause in re.split(r"[;\n]|(?<=[?!.])(?=\s|$)", text):
+        match = _PROHIBITED_CLASS.search(clause)
+        if (match and not _CLASSIFICATION_PENDING.search(clause) and "?" not in clause
+                and (not match[0].lower().startswith("category") or _PRODUCT_PATTERNS["other"].search(clause))
+                and not (_CLASSIFIED_SAFE.search(clause) or _GENERAL_CLEARANCE.search(clause))
+                and not re.search(r"\b(?:no|not|without|excluding|free of)\b", clause[:match.start()], re.I)):
+            return True
+    return False
+
+
 def dangerous_goods_export_hold(chunks: list[Chunk], *, partition=None) -> str | None:
     """Hold export when flagged goods lack an explicit, applicable classification."""
     latest_mention = {}

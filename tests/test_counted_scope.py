@@ -3,6 +3,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+from docx import Document
 from PIL import Image, ImageDraw
 from streamlit.testing.v1 import AppTest
 
@@ -10,7 +11,78 @@ from copilot import extract, feasibility, pricing, reconcile, strategist
 from copilot.assumptions import provisional_verdict
 from copilot.audit import dangerous_goods_export_hold, source_trap_flags
 from copilot.ingest import ingest_file
+from copilot.win_model import assess_win
 from test_extract import _fact, _mock_model
+
+
+def _bundled_tender(group, excluded_profile, procurement):
+    doc = Document()
+    doc.add_heading("Delivery tender", level=1)
+    doc.add_paragraph("The annual parcel forecast is 150,000 for 2027.")
+    table = doc.add_table(rows=0, cols=3)
+    for fields in (
+        (group, "Delivery and packed profile", "Annual parcels"),
+        ("A", "Peninsular Spain home delivery, 3 kg, 36 × 28 × 20 cm. No returns.", "108,000"),
+        ("B", excluded_profile, "12,000"),
+        ("C", "Balearics home delivery, 3 kg, 36 × 28 × 20 cm. No ADR class 2 goods.", "30,000"),
+    ):
+        for cell, value in zip(table.add_row().cells, fields):
+            cell.text = value
+    doc.add_heading("Procurement reply", level=1)
+    doc.add_paragraph(procurement)
+    buffer = BytesIO()
+    doc.save(buffer)
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize("group, excluded_profile, procurement", [
+    ("Lot", "Peninsular Spain home delivery, 2 kg, 30 × 23 × 18 cm. Dangerous Goods Category 2.",
+     "The three lots form a single bundled award."),
+    ("Flow", "Peninsular Spain parcel lockers, 2 kg, 30 × 23 × 18 cm.",
+     "Procurement requires one carrier for all flows."),
+])
+def test_ineligible_mandatory_group_blocks_the_whole_bid(monkeypatch, group, excluded_profile, procurement):
+    chunks = ingest_file("tender.docx", _bundled_tender(group, excluded_profile, procurement))
+    _mock_model(monkeypatch)
+    profile = extract.extract_profile(chunks)
+    scope = feasibility.assess_profile(profile, chunks=chunks)
+    quote = pricing.price_opportunity(scope, chunks)
+    assert provisional_verdict(scope, quote, {"rules": []}) == "NO-GO"
+    assert scope["offer"]["lot"] is None
+    assert scope["count_evidence"]["serviceable_count"] == {"low": 138000, "high": 138000}
+    assert "Outside scope" in scope["count_evidence"]["rows"][1]["status"]
+    assert not quote["scenarios"] and not quote.get("base_case") and quote["export_hold"]
+    assert assess_win(profile, scope)["probability"] is None
+
+
+def test_optional_or_negated_requirements_do_not_block_a_counted_tender(monkeypatch):
+    _mock_model(monkeypatch)
+    data = _bundled_tender("Lot", "Peninsular Spain home delivery, 2 kg, 30 × 23 × 18 cm. No ADR class 2 goods.",
+                           "The three lots form a single bundled award.")
+    chunks = ingest_file("tender.docx", data)
+    scope = feasibility.assess_profile(extract.extract_profile(chunks), chunks=chunks)
+    assert not scope.get("bid_blocker")
+
+
+def test_mandatory_dangerous_goods_tender_shows_revised_scope_and_holds(monkeypatch):
+    root = Path(__file__).resolve().parents[1]
+    failing = Mock(side_effect=RuntimeError("Structured response unavailable"))
+    for module in (extract, reconcile, strategist):
+        monkeypatch.setattr(module, "generate_structured", failing)
+    data = _bundled_tender("Lot", "Peninsular Spain home delivery, 2 kg, 30 × 23 × 18 cm. Dangerous Goods Category 2.",
+                           "The three lots form a single bundled award.")
+    app = AppTest.from_file(str(root / "app.py"), default_timeout=45).run()
+    app.file_uploader[0].set_value([("tender.docx", data, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")]).run()
+    next(button for button in app.button if button.label == "Analyse opportunity").click().run()
+    assert not app.exception
+    tabs = {tab.label: tab for tab in app.tabs}
+    assert any(item.value == "NO-GO" for item in tabs["Decision"].subheader)
+    assert any(metric.label == "Win probability" and metric.value == "Held" for metric in tabs["Decision"].metric)
+    assert any("Lots A and C" in item.value and "138,000" in item.value for item in tabs["Feasibility"].caption)
+    lots = next(item.value for item in tabs["Feasibility"].dataframe if "Eligibility" in item.value)
+    assert "Outside scope" in lots.set_index("Group").loc["Lot B", "Eligibility"]
+    assert not tabs["Pricing"].get("download_button")
+    assert any("Win probability is on hold" in item.value for item in tabs["Win Probability"].info)
 
 
 @pytest.mark.parametrize("filename, verdict, volume, period_count", [

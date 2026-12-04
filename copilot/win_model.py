@@ -100,6 +100,8 @@ def _nearest(history, industry, geo, pains, volume):
 
 def assess_win(profile, scope, reconciliation=None, *, history=None):
     """Model a stated planning case and vary unconfirmed inputs for sensitivity."""
+    if scope.get("bid_blocker", {}).get("kind") == "mandatory_lot":
+        return {"probability": None, "hold": "Win probability is on hold for the current bundled award.", "follow_ups": []}
     history = load_history() if history is None else history
     geo = (scope["geo_fit"]["low"], scope["geo_fit"]["high"])
     inputs = []

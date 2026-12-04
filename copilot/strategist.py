@@ -446,7 +446,7 @@ def build_strategy_input(profile, reconciliation, scope, pricing, win, score, ri
     payload = {
         "profile": as_json(profile), "reconciliation": as_json(reconciliation), "feasibility": scope,
         "pricing": {**pricing, "strategy_constraints": constraints},
-        "win": {**win, "display_probability": {bound: f"{probability:.1%}" for bound, probability in win["probability"].items()},
+        "win": {**win, "display_probability": {bound: f"{probability:.1%}" for bound, probability in (win["probability"] or {}).items()},
                 **({"display_base_probability": f"{win['base_probability']:.1%}"} if "base_probability" in win else {})},
         "opportunity_score": score, "risk": risk,
     }

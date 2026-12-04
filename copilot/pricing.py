@@ -241,6 +241,11 @@ def price_opportunity(scope, chunks=(), *, fx=WORKBOOK_FX):
     chunks = list(chunks)
     missing_core = scope.get("missing_core")
     report = _price_scope({**scope, "tier_basis_daily": None} if missing_core else scope, chunks, fx)
+    blocker = scope.get("bid_blocker", {})
+    if blocker.get("kind") == "mandatory_lot":
+        report["bid_blocker"] = blocker
+        report["export_hold"] = f"Pricing is on hold for the current award. {blocker['reason']}"
+        return report
     if scope.get("read_questions"):
         report["export_hold"] = "Pricing is unavailable until the unreadable evidence or unknown units are clarified."
         return report

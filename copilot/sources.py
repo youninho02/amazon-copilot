@@ -147,14 +147,14 @@ def build_sources(*, chunks=(), original=None, profile=None, checks=None, reconc
         for text in pricing["assumptions"]:
             assume("Pricing", text, pricing["assumption_questions"].get(text))
 
-    comparables = win["comparables"] if win is not None else []
+    comparables = win.get("comparables", []) if win is not None else []
     win_refs = [HISTORY, MODEL]
     claim("Backtest & EDA", "Training data and original cross-validation benchmark", win_refs)
     claim("Backtest & EDA", "Historical charts and model choice", [HISTORY, _citation(
         "analysis/EDA_FINDINGS.md", "Win-model choice",
         "Logistic regression suits the binary Won/Lost target and provides estimated win probabilities and interpretable coefficient directions in log-odds.",
     )])
-    if win is not None:
+    if win is not None and not win.get("hold"):
         win_refs = [*win_refs, *win["sources"]]
         claim("Win Probability", "Win probability, premium sensitivity and model drivers", win_refs)
         if clean_lot := win.get("clean_lot"):

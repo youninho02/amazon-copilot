@@ -4,7 +4,7 @@ from calendar import day_name, month_name
 from datetime import date
 import re
 
-from copilot.audit import filter_document_instructions
+from copilot.audit import confirmed_prohibited_goods, filter_document_instructions
 from copilot.extract import table_rows
 
 
@@ -26,7 +26,11 @@ _HEADLINE = re.compile(
 _SPLIT_ALLOWED = re.compile(r"\b(?:split awards? (?:is |are )?permitted|may quote individual lots|split awards? allowed)\b", re.I)
 _BUNDLE = re.compile(r"\b(?:single bundled award|one (?:domestic )?award|winner must take both|"
                      r"a split would need a new request|single (?:bundled )?award)\b", re.I)
+_ALL_GROUPS = re.compile(r"\b(?:(?:one|a single) carrier (?:for|must (?:take|carry|serve)) (?:all|every) "
+                         r"(?:(?:tender|mandatory) )?(?:lots?|flows?|parcels?)|winning carrier to take every (?:lot|flow))\b", re.I)
 _OUTSIDE_SERVICE = re.compile(r"\b(?:PUDO|lockers?|returns?|palleti[sz]ed|B2B)\b", re.I)
+_NEGATED_SERVICE = re.compile(r"\b(?:no|without|excluding|non[- ])[^.;]*$", re.I)
+_AWARD_QUALIFIER = re.compile(r"\b(?:not|no|if|whether)\s+(?:a |one |the )?(?:single|bundled|carrier)\b", re.I)
 _HOME = re.compile(r"\b(?:home|doorstep|residential)\b", re.I)
 _PILOT = re.compile(r"\b(?:pilot|try (?:a|one) month)\b[^.!?\n]*\b(?:mainland Spain|peninsular Spain|Spanish Peninsula)\b", re.I)
 _TARGET = re.compile(
@@ -103,7 +107,7 @@ def _limits(text):
     return kg, _oversize_carton(dims)
 
 
-def _count_tables(chunks):
+def _count_tables(chunks, *, named_flows=False):
     for chunk in chunks:
         table = table_rows(chunk)
         for start, (header, header_quote) in enumerate(table):
@@ -130,18 +134,28 @@ def _count_tables(chunks):
                     if label.casefold() == "total":
                         stated_total = amount
                         break
-                    description = " ".join(cell for i, cell in enumerate(row) if i not in (0, col)) if kind == "lot" else label
-                    rows.append({"name": f"Lot {label}" if kind == "lot" else label, "description": description,
+                    separate_group = kind == "lot" or (named_flows and kind == "flow")
+                    description = " ".join(cell for i, cell in enumerate(row) if i not in (0, col)) if separate_group else label
+                    if named_flows and kind == "flow":
+                        description = f"{label} {description}"
+                    name = f"Lot {label}" if kind == "lot" else label
+                    if named_flows and kind == "flow" and re.fullmatch(r"[A-Z]|\d+", label, re.I):
+                        name = f"Flow {label}"
+                    rows.append({"name": name, "description": description,
                                  "count": amount, "source": _source(chunk, quote, "Parcel count")})
                 total = sum(row["count"] for row in rows)
                 if total and (stated_total is None or total == stated_total):
                     yield kind, rows, period, int(year[1]) if year else None, _source(chunk, header_quote, "Count and period units")
 
 
-def _rows_from_table(chunks):
-    return next(((rows, period, year, kind == "lot", [header])
-                 for kind, rows, period, year, header in _count_tables(chunks)
-                 if not kind.startswith("weight") and len(rows) >= 2), None)
+def _rows_from_table(chunks, *, named_flows=False):
+    tables = ((rows, period, year, kind == "lot" or (named_flows and kind == "flow"), [header])
+              for kind, rows, period, year, header in _count_tables(chunks, named_flows=named_flows)
+              if not kind.startswith("weight") and (len(rows) >= 2 or (named_flows and kind in {"lot", "flow"})))
+    first = next(tables, None)
+    if named_flows:
+        return first if first is None or first[3] else next((table for table in tables if table[3]), first)
+    return first
 
 
 def supplement_count_mixes(profile, chunks):
@@ -260,7 +274,13 @@ def counted_scope(scope, chunks):
 
     clean = filter_document_instructions(list(chunks))
     lines = list(_lines(clean))
-    found = _rows_from_table(clean) or _rows_from_prose(lines)
+    all_text = "\n".join(line for _, line in lines)
+    split_allowed = bool(_SPLIT_ALLOWED.search(all_text))
+    mandatory_award = next((_source(chunk, sentence, "Mandatory award") for chunk, line in lines
+                            for sentence in re.split(r"(?<=[.!?])\s+", line)
+                            if (_BUNDLE.search(sentence) or _ALL_GROUPS.search(sentence))
+                            and not _AWARD_QUALIFIER.search(sentence) and "?" not in sentence), None)
+    found = _rows_from_table(clean, named_flows=bool(mandatory_award and not split_allowed)) or _rows_from_prose(lines)
     if not found:
         return scope
     rows, period, year, lots, count_sources = found
@@ -269,8 +289,8 @@ def counted_scope(scope, chunks):
     days, period_label, extra = cutover or (_DAYS[period], period, [])
     extra.extend(count_sources)
     base_count = sum(row["count"] for row in rows)
-    all_text = "\n".join(line for _, line in lines)
-    if lots and not _SPLIT_ALLOWED.search(all_text):
+    mandatory_lots = lots and mandatory_award and not split_allowed
+    if lots and not split_allowed and not mandatory_lots:
         return scope
     pilot = next(((chunk, match[0]) for chunk, line in lines if (match := _PILOT.search(line))), None)
     all_home = bool(re.search(
@@ -301,8 +321,15 @@ def counted_scope(scope, chunks):
         region = _region_for(label)
         row["region"] = region
         bound = _limits(label) if lots else limits
-        if _OUTSIDE_SERVICE.search(label):
-            row["status"] = "Excluded service"
+        outside_service = (_OUTSIDE_SERVICE.search(label) if not mandatory_lots else any(
+            not _NEGATED_SERVICE.search(label[:match.start()]) for match in _OUTSIDE_SERVICE.finditer(label)
+        ))
+        hazard = mandatory_lots and _counted_hazard_source(row, lines)
+        if hazard:
+            row["status"] = "Outside scope · ADR class 2 (gases)"
+            extra.append(hazard)
+        elif outside_service:
+            row["status"] = "Outside scope · Unsupported service" if mandatory_lots else "Excluded service"
         elif region == "outside":
             row["status"] = "Outside coverage"
         elif pilot and region == "ES_BALEARIC":
@@ -322,19 +349,23 @@ def counted_scope(scope, chunks):
             excluded.append(row)
 
     unconfirmed = [row for row in excluded if row["status"].startswith("Unconfirmed")]
-    if not eligible or (unconfirmed and not lots):
+    blocked_lots = [row for row in excluded if row not in unconfirmed and row["status"] != "Outside requested pilot"] if mandatory_lots else []
+    if (mandatory_lots and not blocked_lots) or (not eligible and not blocked_lots) or (unconfirmed and not lots):
         return scope
     high = sum(row["count"] for row in eligible)
     low = max(0, high - unmeasured)
-    if not low:
+    if not low and not blocked_lots:
         return scope
-    balance = sum(row["count"] for row in eligible if row["region"] == "ES_BALEARIC") / high
+    balance = sum(row["count"] for row in eligible if row["region"] == "ES_BALEARIC") / high if high else 0
     supported = {"ES_PENINSULA": "Spanish Peninsula", "ES_BALEARIC": "Balearic Islands"}
     regions = list(dict.fromkeys(supported[row["region"]] for row in eligible))
     questions = {
         "The indicative cost spreads each eligible group's parcels uniformly across the weight bands up to its stated maximum.":
             "Can you provide the measured packed-weight distribution by offered lane or lot?",
     }
+    if blocked_lots:
+        questions = {"The eligible groups are a planning subset for a new award.":
+                     "Can procurement issue a revised award covering only the eligible groups?"}
     if pilot:
         extra.append(_source(*pilot, "Requested pilot"))
         questions["Hold all identified unmeasured parcels out of the pilot lower bound; the upper bound assumes eligible pilot parcels meet the limits."] = (
@@ -370,7 +401,12 @@ def counted_scope(scope, chunks):
         extra.append(_source(separate[1], separate[2], "Separate return count"))
     blocker = scope.get("bid_blocker")
     bundled = next(((chunk, match[0]) for chunk, line in lines if (match := _BUNDLE.search(line))), None)
-    if bundled and not lots and (excluded or separate):
+    if blocked_lots:
+        outside = ", ".join(f"{row['name']} ({row['status'].split(' · ')[-1]})" for row in blocked_lots)
+        blocker = {"kind": "mandatory_lot", "reason": f"The buyer requires a single bundled award. Outside scope: {outside}.",
+                   "source": mandatory_award}
+        extra.append(mandatory_award)
+    elif bundled and not lots and (excluded or separate):
         chunk, quote = bundled
         blocker = {"reason": "The buyer requires a single bundled award, and part of the scope is outside service limits.",
                    "source": {"document": chunk["doc"], "section": chunk["section"], "quote": quote}}
@@ -391,10 +427,11 @@ def counted_scope(scope, chunks):
                            "partial_year": bool(cutover),
                            "target": float(target[1][1].replace(",", ".")) if target else None,
                            "target_unit": target[1][2].lower() if target else None},
-        "missing_core": [], "provisional_sizing": True, "declared": {"low": declared, "high": declared},
+        "missing_core": [], "provisional_sizing": not blocked_lots, "declared": {"low": declared, "high": declared},
         "conversion": conversion, "serviceable": planned, "tier_basis_daily": None, "weight_mix": [],
         "balearic_share": balance, "geo_fit": {"low": high / base_count, "high": high / base_count},
-        "not_served_regions": [row["name"] for row in excluded if row["status"] in {"Outside coverage", "Excluded service"}],
+        "not_served_regions": [row["name"] for row in (blocked_lots or excluded)
+                               if blocked_lots or row["status"] in {"Outside coverage", "Excluded service"}],
         "unresolved_regions": [], "oversized_share": {"low": 0, "high": unmeasured / base_count},
         "returns_in_declared": bool(lots and any("return" in row["description"].lower() for row in excluded)),
         "separate_returns": ({"low": round(separate[0] / days), "high": round(separate[0] / days)} if separate else None),
@@ -408,6 +445,11 @@ def counted_scope(scope, chunks):
                       "service_fit": low / (base_count + (separate[0] if separate else 0)), "oversized_share": unmeasured / base_count,
                       "weight_mix": weight_mix, "balearic_share": balance, "assumption_questions": questions, "apparel_proxy": False},
     })
+    if blocked_lots:
+        names = [row["name"] for row in eligible]
+        if len(names) > 1 and all(name.startswith("Lot ") for name in names):
+            names = ["Lots " + " and ".join(name.removeprefix("Lot ") for name in names)]
+        scope["count_evidence"]["revised_scope"] = " and ".join(names)
     if pilot and unmeasured:
         scope["required_client_questions"] = [
             f"Can you share packed carton dimensions and weights for {products} by destination lane?",
@@ -415,3 +457,15 @@ def counted_scope(scope, chunks):
             "What is the planned API implementation date for the pilot?",
         ]
     return scope
+
+
+def _counted_hazard_source(row, lines):
+    if confirmed_prohibited_goods(row["description"]):
+        return row["source"]
+    name = row["name"]
+    if not name.startswith(("Lot ", "Flow ")):
+        name = f"Flow {name}"
+    group = re.compile(rf"\b{re.escape(name)}\b", re.I)
+    return next((_source(chunk, clause, "Forbidden goods in counted group") for chunk, line in lines
+                 for clause in re.split(r"[;]|(?<=[.!?])\s+", line)
+                 if group.search(clause) and confirmed_prohibited_goods(clause)), None)
