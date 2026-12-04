@@ -468,13 +468,13 @@ def test_beauty_email_thread_runs_the_whole_pipeline_after_renaming(monkeypatch,
     client_text = "\n".join(shape.text for slide in presentation.slides for shape in slide.shapes if shape.has_text_frame)
     assert len(presentation.slides) == 11 and "Bruma & Sal Cosmetics" in client_text
     assert "Portugal, Canary Islands" in client_text and "second carrier" in client_text
-    assert "Confirm dangerous-goods classification before quoting." in client_text
-    assert "Indicative rate card" not in client_text and "€" not in client_text
+    assert "Please confirm the transport classification" in client_text
+    assert "Rate card for the proposed service" not in client_text and "€" not in client_text
     import pdfplumber
 
     with pdfplumber.open(BytesIO(deck.client_deck_pdf(slides))) as pdf:
         pdf_text = "\n".join(page.extract_text() for page in pdf.pages)
-    assert "Confirm dangerous-goods classification before quoting." in pdf_text
+    assert "Please confirm the transport classification" in pdf_text
     assert "€" not in pdf_text
 
     from streamlit.testing.v1 import AppTest

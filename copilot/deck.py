@@ -17,6 +17,7 @@ from pptx.util import Inches, Pt
 
 from copilot.display import euro_price, range_text, whole
 from copilot.feasibility import _has_source, _reported
+from copilot.manager_view import shown_prices
 
 
 ACADEMIC_FOOTER = "Academic exercise, fictional data"
@@ -30,9 +31,12 @@ PRESS_FONT = FontProperties(fname=FONT_PATH).get_name()
 _WIDTHS = TextToPath()
 _PRIVATE = re.compile(
     r"\b(?:margins?|profitability|win[ -](?:probability|score|estimate)|risk[ -]score|opportunity[ -]score|guardrails?|"
-    r"internal (?:only|pricing|costs?)|CONFIDENTIAL|walk[ -]away|password|api key|lost reason|cash position|credit exposure)\b|[\w.+-]+@[\w.-]+\.[a-z]{2,}",
+    r"internal|confidential|walk[ -]away|api key|lost reason|cash position|credit exposure|incumbent|competitors?|"
+    r"aggressive|balanced|conservative|go partial|no-go|nurture)\b|[\w.+-]+@[\w.-]+\.[a-z]{2,}|€",
     re.I,
 )
+SERVICE_SOURCE = "Amazon Shipping service description"
+CLIENT_SOURCE = "Your opportunity documents"
 
 # Each response is a capability or a proposed validation activity. Targets are agreed during the pilot.
 PAINS = {
@@ -42,7 +46,7 @@ PAINS = {
     "Peak collapse": ("Peak readiness", "Review the daily peak curve and agree capacity and escalation before committing.", "Agree peak intake and exception thresholds."),
     "Poor customer service": ("Customer support", "Agree who handles exceptions and how the shipper escalates them.", "Track time to acknowledge and resolve escalations."),
     "Poor tracking / visibility": ("Tracking visibility", "Test tracking events and branded notifications on pilot parcels.", "Measure event completeness and confirm latency requirements."),
-    "Price / cost": ("Delivery cost", "Review per-parcel rates against the confirmed eligible lane and parcel mix.", "Compare spend using the same parcel mix and service scope."),
+    "Price / cost": ("Delivery rates", "Review per-parcel rates for the agreed destinations and parcel mix.", "Confirm the parcel profile to estimate what you would pay."),
     "Slow claims": ("Claims handling", "Use self-service claims and review time to approval and time to credit separately.", "Measure submission to approval and approval to credit."),
 }
 
@@ -110,15 +114,11 @@ def _excerpt(text, maximum):
 
 
 def _source(fact):
-    return " / ".join(part for part in (_client_text(fact.source_doc), _client_text(fact.source_section)) if part)
+    return CLIENT_SOURCE if _has_source(fact) else ""
 
 
 def _scope_sources(scope, fields):
-    return sorted({
-        f"{_client_text(item['document'])} / {_client_text(item['section'])}"
-        for item in scope.get("sources", [])
-        if item["field"] in fields and _client_text(item["document"]) and _client_text(item["section"])
-    })[:8]
+    return [CLIENT_SOURCE] if any(item["field"] in fields for item in scope.get("sources", [])) else []
 
 
 def _page(title, subtitle=None, sources=()):
@@ -136,37 +136,29 @@ def _panel(slide, x, y, width, title, body, *, size=19, height=.92):
     slide.text(body, x, y + .60, width, height, size, SLATE)
 
 
-def _cover(company, company_source):
-    slide = Slide("Enterprise shipping proposal", NAVY, sources=[company_source] if company_source else [])
+def _cover(company, company_source, *, discovery=False):
+    title = "Your shipping requirements" if discovery else "Enterprise shipping proposal"
+    slide = Slide(title, NAVY, sources=[company_source] if company_source else [])
     slide.rect(9.68, 0, WIDTH - 9.68, HEIGHT, "20384F")
     slide.rect(9.68, 5.88, WIDTH - 9.68, .08, ORANGE)
     slide.rect(.79, 2.01, .87, .08, ORANGE)
     slide.text("Amazon Shipping", .79, 1.43, 7.85, .44, 21, WARM, True)
-    slide.text("Enterprise shipping\nproposal", .76, 2.36, 8.60, 2.02, 51, WHITE, True, "Title")
+    title_lines = "Your shipping\nrequirements" if discovery else "Enterprise shipping\nproposal"
+    slide.text(title_lines, .76, 2.36, 8.60, 2.02, 51, WHITE, True, "Title")
     slide.text(company or "Client discussion draft", .79, 4.68, 8.42, 1.20, 25, WHITE, role="Subtitle")
     return slide
 
 
 def _challenge(facts, categories):
-    slide = _page("Your shipping priorities", "From your opportunity materials")
-    quotes = {}
-    for fact in facts:
-        quote = _client_text(fact.quote)
-        if quote:
-            quotes.setdefault(quote, _source(fact))
-    if not quotes:
+    slide = _page("Your shipping priorities", "What we heard from you", [CLIENT_SOURCE] if facts else [])
+    if not categories:
         slide.text("What should the parcel service improve first?", .76, 2.68, 11.65, .72, 30, NAVY, True)
         slide.text("Agree the current baseline and the customer experience the pilot should improve.",
                    .76, 3.74, 10.95, .65, 21, SLATE)
         return slide
-    for y, (quote, citation) in zip((2.30, 4.15), list(quotes.items())[:2]):
-        slide.rect(.77, y + .03, .06, 1.02, ORANGE)
-        slide.text(f"“{_excerpt(quote, 205)}”", 1.03, y, 11.27, 1.14, 25, NAVY)
-        slide.text(_excerpt(citation, 133), 1.03, y + 1.19, 11.27, .38, 12, SLATE)
-        slide.sources.append(citation)
-    if categories:
-        labels = ", ".join(PAINS[category][0] for category in categories)
-        slide.text(_excerpt(labels, 145), .76, 6.07, 11.8, .36, 15, SLATE)
+    rows = [(PAINS[category][0], PAINS[category][2]) for category in categories]
+    slide.table(("Priority", "What we should confirm with you"), rows, (3.4, 8.41),
+                y=2.22, row_height=.49 if len(rows) > 5 else .68, size=16)
     return slide
 
 
@@ -182,27 +174,25 @@ def _success(categories, sources):
     return slide
 
 
-def _proposal(scope, pricing):
-    if pricing.get("bid_blocker"):
-        slide = _page("No offer for the current terms", "We can revisit if the tender requirements change.")
-        slide.text("The current request cannot be offered as submitted.", .76, 2.45, 11.6, .65, 29, NAVY, True)
-        return slide
+def _proposal(scope):
     names = [_client_text(name) for name in scope.get("not_served_regions", [])]
     regions = ", ".join(name for name in names if name)
     offer = scope.get("offer", {})
-    slide = _page("Proposed delivery scope", "Start with an eligible home-delivery lot.", [
-        "CONTEXT.md / Service (Service Description)",
+    slide = _page("Proposed delivery scope", "Home delivery for parcels within the coverage and limits below", [
+        SERVICE_SOURCE,
         *_scope_sources(scope, {"Geography", "Weight profile", "Parcel dimensions", "Returns requirement", "PUDO requirement"}),
     ])
-    region_copy = ", ".join(offer.get("regions", [])) or "Spanish Peninsula and Balearic Islands, subject to postcode validation"
-    covered = f"{region_copy}. Forward B2C home delivery, up to 15 kg and 80 × 80 × 60 cm per parcel."
+    region_copy = ", ".join(offer.get("regions", [])) or "Eligible Spanish postcodes, subject to checking your destinations"
+    covered = f"{region_copy}. Home delivery to consumers, up to 15 kg and 80 × 80 × 60 cm per parcel."
+    if scoped_group := re.match(r"^(Lots? [A-Za-z0-9](?: and [A-Za-z0-9])*|Mainland pilot) · ", offer.get("lot") or ""):
+        covered = f"{scoped_group[1]}. {covered}"
     if not offer.get("lot"):
         covered = "Confirm which shipments fall within the Spanish Peninsula and Balearic Islands. The parcel limits are 15 kg and 80 × 80 × 60 cm."
-    _panel(slide, .76, 2.22, 5.55, "Home-delivery lot", covered, height=1.38)
-    outside = "International and non-covered Spanish destinations, lockers, returns, palletised B2B, over-limit parcels and ADR class 2 (gases)."
+    _panel(slide, .76, 2.22, 5.55, "Home deliveries", covered, height=1.57)
+    outside = "Other destinations, lockers, returns, pallet deliveries, parcels above our limits and ADR class 2 gases."
     if regions:
-        outside = f"{_excerpt(regions, 120)} and other non-covered destinations. Lockers, returns, palletised B2B, over-limit parcels and ADR class 2 (gases)."
-    _panel(slide, 6.80, 2.22, 5.76, "Excluded from the offer", outside, height=1.60)
+        outside = f"{_excerpt(regions, 120)} and other destinations outside coverage. Lockers, returns, pallet deliveries, parcels above our limits and ADR class 2 gases."
+    _panel(slide, 6.80, 2.22, 5.76, "Excluded from the offer", outside, size=17, height=2.06)
     slide.text("Use a second carrier for excluded shipments. Apply destination and parcel eligibility checks before labels are generated.",
                .76, 5.22, 11.76, .88, 23, NAVY, True)
     return slide
@@ -220,8 +210,8 @@ def _volume(scope):
         return slide
     slide.text("Daily parcel ranges for the proposed lot", .76, 1.66, 11.8, .38, 15, SLATE, role="Subtitle")
     scale = max(declared["high"], eligible["high"])
-    for y, label, values, color in ((2.42, "Reported volume, normalized", declared, "879BB0"),
-                                     (3.72, "Estimated eligible volume", eligible, "B65B00")):
+    for y, label, values, color in ((2.42, "Parcels you reported", declared, "879BB0"),
+                                     (3.72, "Parcels we expect to deliver", eligible, "B65B00")):
         low, high = values["low"], values["high"]
         number = range_text(values, whole, suffix=" parcels/day")
         slide.text(label, .76, y, 6.60, .46, 22, NAVY, True, "Panel heading")
@@ -229,23 +219,23 @@ def _volume(scope):
         slide.rect(.76, y + .62, 11.81, .22, LINE)
         slide.rect(.76, y + .62, 11.81 * high / scale, .22, WARM if color == "B65B00" else PALE)
         slide.rect(.76, y + .62, 11.81 * low / scale, .22, color)
-    slide.text("Assumption: the parcel mix may vary by lane. Confirm the forecast period and joint destination, weight and carton mix before committing.",
+    slide.text("Parcel sizes and weights may vary by destination. Please confirm the forecast period and share parcel details by postcode.",
                .76, 5.20, 11.8, 1.0, 19, SLATE)
     return slide
 
 
 def _service():
-    slide = _page("What Amazon Shipping provides", sources=["CONTEXT.md / Service (Service Description)", "Service_description.pptx / Slides 4, 5 and 8"])
+    slide = _page("What Amazon Shipping provides", sources=[SERVICE_SOURCE])
     metrics = [
         ("98.7%", "Delivery accuracy benchmark"),
-        ("7 days", "Injection and delivery each week"),
+        ("7 days", "Parcel handovers and deliveries each week"),
         ("Up to 5", "Home-delivery attempts"),
     ]
     for x, (value, label) in zip((.76, 4.72, 8.68), metrics):
         slide.text(value, x, 2.20, 3.72, .75, 43, NAVY, True)
         slide.text(label, x, 3.02, 3.72, .64, 17, SLATE)
     _panel(slide, .76, 4.19, 5.50, "Claims and proof of delivery",
-           "Self-service claims. Funds arrive about 7 calendar days after approval. POUD photo, SOD signature and OTP verification are available.", size=18, height=1.31)
+           "File claims online. Funds arrive about 7 calendar days after approval. Proof can include photos, signatures or one-time passwords.", size=18, height=1.31)
     _panel(slide, 6.81, 4.19, 5.76, "Peak and all-in pricing",
            "Review peak forecasts and agree capacity before launch. Rates include fuel, peak and weekend delivery. Tracking covers every shipment.",
            size=18, height=1.31)
@@ -253,8 +243,7 @@ def _service():
 
 
 def _response(categories, sources):
-    slide = _page("How we address your priorities", "Proposed responses for the eligible home-delivery lot.",
-                  [*sources, "CONTEXT.md / Service (Service Description)"])
+    slide = _page("How we address your priorities", "Proposed home delivery plan", [*sources, SERVICE_SOURCE])
     rows = [PAINS[category][:2] for category in categories] or [
         ("Service gaps", "Compare eligible and excluded shipments by lane, then agree the handoff."),
         ("Peak capacity", "Share a daily forecast and agree acceptance limits and escalation."),
@@ -265,57 +254,54 @@ def _response(categories, sources):
     return slide
 
 
-def _pricing(scope, pricing):
-    if pricing.get("bid_blocker"):
-        slide = _page("No rate card for this tender", "Rates can be revisited if the tender terms change.")
-        slide.text("No rates are proposed for the current request.", .76, 2.60, 11.75, .90, 29, NAVY, True)
-        return slide
+def _pricing(pricing, recommended):
+    slide = _page("Proposed price")
     if pricing.get("export_hold"):
-        slide = _page("Pricing pending classification", "Rates will follow once the offered parcel mix is confirmed.")
-        slide.text("Confirm dangerous-goods classification before quoting.", .76, 2.60, 11.75, .90, 29, NAVY, True)
-        slide.text("Share the transport classification and confirm which products will be included in the proposed parcel mix.",
-                   .76, 3.88, 11.75, 1.0, 22, SLATE)
+        request = "Please confirm the transport classification of the products you want us to carry."
+        if not re.search(r"dangerous.goods|forbidden goods", pricing["export_hold"], re.I):
+            request = "Please confirm the shipment details for the services you want us to provide."
+        slide.text(request, .76, 2.55, 11.75, 1.2, 29, NAVY, True)
+        slide.text("We’ll confirm rates after reviewing those details.", .76, 4.0, 11.75, 1.0, 22, SLATE)
         return slide
-    slide = _page("Pricing for eligible parcels", "Per-parcel rates for home delivery.", [
-        "PL_Industry_Challenge.xlsx / Pricing Workbook",
-        "CONTEXT.md / Pricing (Pricing Workbook)",
-        *_scope_sources(scope, {"Declared parcel volume", "Geography", "Weight profile"}),
-    ])
-    band_source = pricing.get("rate_band_source")
-    if isinstance(band_source, dict):
-        parts = [_client_text(band_source[key]) for key in ("document", "section")]
-        if all(parts):
-            slide.sources.append(" / ".join(parts))
-    regions = scope.get("offer", {}).get("regions", [])
+    price = shown_prices(pricing).get(recommended)
+    if price is None:
+        slide.text("Confirm the destination and parcel mix before quoting.", .76, 2.55, 11.75, 1.2, 29, NAVY, True)
+        return slide
+    slide.text(f"{euro_price(price['price_eur'])} per parcel", .76, 2.32, 11.75, .96, 42, NAVY, True, "Proposed unit price")
+    condition = "Proposed price, subject to confirming your parcel and postcode profile." if pricing.get("base_case", {}).get("indicative") else (
+        "Average price for the delivery area and parcel mix in this proposal."
+    )
+    slide.text(condition, .76, 3.57, 11.75, .94, 24, SLATE)
+    return slide
+
+
+def _quoted_rate_cards(scope, pricing, recommended):
+    # Pricing currently supplies a confirmed rate card only for the balanced option.
+    if pricing.get("export_hold") or recommended != "balanced" or recommended not in pricing.get("scenarios", {}):
+        return []
+    regions = [name for name in scope.get("offer", {}).get("regions", []) if _client_text(name)]
     grid = {}
     for row in pricing.get("rate_card", ()):
         if (row["status"] == "served" and row["price_eur"] is not None and row["region"] in regions
                 and _client_text(row["band"])):
             grid.setdefault(row["band"], {})[row["region"]] = row["price_eur"]
-    if grid and pricing.get("scenarios") and scope.get("offer", {}).get("lot"):
-        slide.text("Indicative rate card", .76, 2.09, 11.8, .41, 18, NAVY, True, "Panel heading")
-        bands = list(grid)
-        sample = list(dict.fromkeys(bands[i * (len(bands) - 1) // 3] for i in range(4)))
-        rows = [(_excerpt(band, 48), *(euro_price(grid[band][region]) if region in grid[band] else "Pending"
-                                       for region in regions)) for band in sample]
-        slide.table(("Weight band", *regions), rows, (3.65, *((8.16 / len(regions),) * len(regions))),
-                    y=2.64, row_height=.51, size=16)
-        add_ons = {row["service"]: row["price_eur"] for row in pricing.get("add_ons", ())}
-        if {"SOD", "OTP"} <= add_ons.keys():
-            slide.text(f"Photo (POUD) included. Signature (SOD) +{euro_price(add_ons['SOD'])} and OTP +{euro_price(add_ons['OTP'])} per parcel.",
-                       .76, 5.36, 11.8, .44, 16, SLATE)
-        slide.text("Assumption: indicative rates use the current parcel mix. Confirm the mix, zones and full rate card before quoting.",
-                   .76, 5.98, 11.8, .67, 16, SLATE)
-    else:
-        slide.text("Confirm the destination and parcel mix before quoting.", .76, 2.60, 11.75, .90, 29, NAVY, True)
-        slide.text("We’ll prepare a rate card by covered region and weight band, with optional signature and one-time password priced separately.",
-                   .76, 3.88, 11.75, 1.0, 22, SLATE)
-    return slide
+    rows = [(_excerpt(band, 48), *(euro_price(rates[region]) if region in rates else "—" for region in regions))
+            for band, rates in grid.items()]
+    add_ons = {row["service"]: row["price_eur"] for row in pricing.get("add_ons", ())}
+    slides = []
+    for first in range(0, len(rows), 7):
+        slide = _page("Rate card for the proposed service", "Prices per parcel by packed weight and destination")
+        slide.table(("Weight band", *regions), rows[first:first + 7], (3.65, *((8.16 / len(regions),) * len(regions))),
+                    y=2.23, row_height=.48, size=15)
+        if first + 7 >= len(rows) and {"SOD", "OTP"} <= add_ons.keys():
+            slide.text(f"Optional signature +{euro_price(add_ons['SOD'])} and one-time password +{euro_price(add_ons['OTP'])} per parcel.",
+                       .76, 6.10, 11.8, .38, 15, SLATE)
+        slides.append(slide)
+    return slides
 
 
 def _implementation(categories):
-    slide = _page("Implementation and peak readiness", "Proposed stages and criteria for moving forward.",
-                  ["CONTEXT.md / Service (Service Description)"])
+    slide = _page("How we would get started", "Agree what to check before expanding the service", [SERVICE_SOURCE])
     pilot = "Pilot verified lanes and test tracking, delivery exceptions and claims."
     if "Lack of weekend delivery" in categories:
         pilot = "Include weekend handovers and deliveries in the pilot. Review exceptions by weekday."
@@ -329,7 +315,7 @@ def _implementation(categories):
 
 
 def _governance():
-    slide = _page("Governance and service measures", "Proposed reporting for the pilot and launch.", ["CONTEXT.md / Service (Service Description)"])
+    slide = _page("What we would track together", "Proposed reporting for the pilot and launch", [SERVICE_SOURCE])
     slide.table(("Measure", "Definition to agree", "Review owner"), [
         ("On-time delivery", "Share delivered by the promised date, by lane.", "Shipper and carrier leads"),
         ("Delivery attempts", "Share delivered by each attempt number.", "Carrier operations"),
@@ -341,7 +327,8 @@ def _governance():
 
 
 def _next_steps(scope, pricing, categories, checks):
-    slide = _page("Decisions before the pilot", "Confirm scope and nominate owners for the work below.", _scope_sources(scope, {"Geography", "Declared parcel volume"}))
+    slide = _page("Decisions before the pilot", "Confirm the proposed deliveries and tell us who will lead the work",
+                  _scope_sources(scope, {"Geography", "Declared parcel volume"}))
     rows = [
         ("Scope", "Confirm covered postcodes and which carrier will handle excluded services."),
         ("Parcel file", "Share the joint destination, weight and carton mix, plus the daily peak forecast."),
@@ -349,21 +336,40 @@ def _next_steps(scope, pricing, categories, checks):
     ]
     if "Slow claims" in categories:
         rows[2] = ("Pilot", "Name an integration owner and agree how to track claims from submission to credit.")
-    if pricing.get("bid_blocker"):
-        rows = [("Tender terms", "Confirm whether the requirements can be revised before discussing an offer.")]
-    elif pricing.get("export_hold"):
+    if re.search(r"dangerous.goods|forbidden goods", pricing.get("export_hold") or "", re.I):
         rows.insert(2, ("Classification", "Confirm transport classification for the products in the proposed parcel mix."))
-    elif not pricing.get("scenarios"):
-        rows.insert(2, ("Rates", "Agree the measurable shipment mix for the indicative rate card."))
     if checks is not None and any(item.kind == "deadline" and item.status == "passed" for item in checks.date_findings):
         rows.insert(0, ("Timing", "Confirm the opportunity is still open and share the current timetable."))
     slide.table(("Workstream", "Request"), rows, (2.70, 9.11), y=2.25, row_height=.68)
     return slide
 
 
-def proposal_slides(company=None, *, profile=None, scope=None, pricing=None, reconciliation=None, checks=None):
+def _discovery_questions(scope):
+    core = scope.get("missing_core", ())
+    questions = [
+        question for field, question in (
+            ("volume", "How many parcels do you ship on a typical day and on your busiest day?"),
+            ("geography", "Which postcodes do you deliver to and how many parcels go to each?"),
+            ("weights", "How many parcels fall into each packed weight and carton size group?"),
+        ) if field in core
+    ]
+    if scope.get("read_questions"):
+        questions.append("Could you resend the unreadable pages as text and confirm the units used in your volume and parcel tables?")
+    if not questions:
+        questions.append("Can you share a parcel file linking each destination, packed weight, carton size and delivery service?")
+    questions.append("Which deliveries would you like us to handle, and when should the service begin?")
+    slide = _page("Questions for our next conversation", "Share a recent parcel export if you have one")
+    for index, question in enumerate(questions):
+        slide.text(question, .76, 2.32 + index * .79, 11.8, .73, 21, NAVY)
+    return slide
+
+
+def proposal_slides(company=None, *, profile=None, scope=None, pricing=None, reconciliation=None, checks=None,
+                    verdict=None, recommended="balanced"):
     """Project only cited or explicitly conditional, client-facing data into the slides."""
     scope, pricing = scope or {}, pricing or {}
+    if verdict == "NO-GO" or pricing.get("bid_blocker"):
+        return []
     facts, categories, company_source = [], [], None
     if profile is not None:
         company_fact = _reported(profile.company, reconciliation)
@@ -372,19 +378,23 @@ def proposal_slides(company=None, *, profile=None, scope=None, pricing=None, rec
         if company_fact is not None:
             company, company_source = company_fact.value, _source(company_fact)
         facts = [fact for fact in profile.pain_points if _has_source(fact)]
-        categories = list(dict.fromkeys(fact.value.category for fact in facts))
+        categories = list(dict.fromkeys(fact.value.category for fact in facts if fact.value.category in PAINS))
         if not facts:
             peak = _reported(profile.peak_multiplier, reconciliation)
             if peak is not None and _has_source(peak):
                 facts = [peak]
                 categories = ["Peak collapse"]
     client_sources = list(dict.fromkeys(source for fact in facts if (source := _source(fact))))
-    slides = [
-        _cover(_excerpt(_client_text(company), 95), company_source),
-        _challenge(facts, categories), _success(categories, client_sources), _proposal(scope, pricing),
-        _volume(scope), _service(), _response(categories, client_sources), _pricing(scope, pricing),
-        _implementation(categories), _governance(), _next_steps(scope, pricing, categories, checks),
-    ]
+    cover = _cover(_excerpt(_client_text(company), 95), company_source, discovery=(verdict == "NURTURE"))
+    if verdict == "NURTURE":
+        slides = [cover, _discovery_questions(scope)]
+    else:
+        slides = [
+            cover, _challenge(facts, categories), _success(categories, client_sources), _proposal(scope),
+            _volume(scope), _service(), _response(categories, client_sources), _pricing(pricing, recommended),
+            *_quoted_rate_cards(scope, pricing, recommended), _implementation(categories), _governance(),
+            _next_steps(scope, pricing, categories, checks),
+        ]
     for index, slide in enumerate(slides, start=1):
         color = PALE if index == 1 else SLATE
         if index != 1:

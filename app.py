@@ -1189,18 +1189,21 @@ def _client_deck_downloads(slides):
     return client_deck(slides=slides), client_deck_pdf(slides)
 
 
-def _show_client_deck(profile, scope, pricing, reconciliation, checks, verdict=None):
+def _show_client_deck(profile, scope, pricing, reconciliation, checks, verdict=None, *, draft=None):
     if profile is None:
         st.info("Analyse the files to prepare the client proposal.")
         return
-    if verdict in ("NO-GO", "NURTURE"):
-        st.info("A client proposal is unavailable for this verdict. Use the client email draft for follow-up.")
+    if verdict == "NO-GO" or pricing.get("bid_blocker"):
+        st.info("Not applicable for this verdict.")
         return
-    if hold := pricing.get("export_hold"):
-        st.warning(hold + " Proposal downloads omit prices.")
+    if verdict == "NURTURE":
+        st.caption("The discovery deck contains the questions to discuss with the client.")
+    elif pricing.get("export_hold"):
+        st.warning("The proposal asks the client to confirm the shipment details before we share prices.")
     else:
-        st.caption("The proposal reflects the current scope and available pricing. Review it before sharing.")
-    slides = proposal_slides(profile=profile, scope=scope, pricing=pricing, reconciliation=reconciliation, checks=checks)
+        st.caption("The proposal shows the deliveries we can offer and the suggested price, where available.")
+    slides = proposal_slides(profile=profile, scope=scope, pricing=pricing, reconciliation=reconciliation, checks=checks,
+                            verdict=verdict, recommended=recommended_option(verdict, draft, pricing))
     pptx, pdf = _client_deck_downloads(slides)
     powerpoint, printable = st.columns(2)
     powerpoint.download_button(
@@ -1485,7 +1488,8 @@ def main() -> None:
                 _show_historical_checks()
             elif label == "Client Deck":
                 if tab.open:
-                    _show_client_deck(profile, scope, pricing, reconciliation, checks, verdict)
+                    _show_client_deck(profile, scope, pricing, reconciliation, checks,
+                                      verdict or (draft.verdict if draft else None), draft=draft)
             elif label == "Sources":
                 if tab.open:
                     _show_source_register(build_sources(
