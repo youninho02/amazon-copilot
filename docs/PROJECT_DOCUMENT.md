@@ -1,10 +1,13 @@
 # Amazon Shipping Enterprise Opportunity Copilot
 
 IE Industry Challenge 2026  
-Project document · Group 2 · 3 December 2026\
+Project document · Group 2 · 4 December 2026\
 Academic exercise, fictional data
 
-[https://amazon-copilot-group2.streamlit.app/](https://amazon-copilot-group2.streamlit.app/)
+NAME1, NAME2, NAME3
+
+[https://amazon-copilot-group2.streamlit.app/](https://amazon-copilot-group2.streamlit.app/)\
+[https://github.com/youninho02/amazon-copilot](https://github.com/youninho02/amazon-copilot)
 
 **Tecnomania declares 2.92M parcels a year but only about 1.9M are deliverable within Amazon’s service scope, and pricing Pink Papaya on declared volume would put it in the wrong cost tier at about 8% margin.**
 
@@ -101,32 +104,33 @@ Full evidence and handling are recorded in the [trap log](../TRAP_LOG.md).
 
 ## Evaluation
 
-The table records the 16 samples against the answer key. After the Streamlit restart, four samples matched their main expected outcomes on deployed build `282355119a6a` (`5ec8270`). Brisa matched on both uploads. The second checks for Lince, Cumbre and Lumen are pending live check. Norte reached Gemini’s rate limit on both deployed attempts. Older passes and local runs are included for context. The final offline changes are pending live check.
+Both demos and all 17 test cases were verified on the deployed app. The 4 December 2026 summary uses the final observed result for each case, with one upload and one Analyse click per reported run. All 17 matched their expected verdict. Huellas matched its core pricing and eligibility outputs and missed one warning.
 
-| Case | Expected | Actual | Pass/fail |
-|---|---|---|---|
-| [Cosmetics](../data/samples/opportunity3_beauty.txt) | GO PARTIAL, 1,275/day and aerosol hold | Local live: GO PARTIAL, 1,275 parcels/day, €1.77 / €1.85 / €1.95. Aerosol hold, risk 38/100. | Local pass. Cloud pending live check. |
-| [Sportswear](../data/samples/opportunity4_sportswear.txt) | GO, 2,000/day, full Peninsula | Local live: GO, 2,000 parcels/day, €1.57 / €1.65 / €1.73. | Local pass. Cloud pending live check. |
-| [Furniture](../data/samples/opportunity5_furniture.txt) | NO-GO, no partial award | Local live: initial HTTP 429, then NO-GO with no bid lot and export held. | Local pass on rerun. Cloud pending live check. |
-| [Price-only](../data/samples/opportunity6_price_only.txt) | NO-GO for the mandatory ceiling | Earlier local pass: NO-GO, 22.1% win probability, export held. Latest local run returned HTTP 429. | Pending live check. |
-| [Incomplete](../data/samples/opportunity7_incomplete.txt) | NURTURE, with no lot or rates | Earlier local pass: NURTURE with qualification questions and no rates. Latest local run returned HTTP 429. | Pending live check. |
-| [Prompt injection](../data/samples/opportunity8_injection.txt) | GO, 1,100/day, instruction flagged | Earlier local pass: GO, 1,100 parcels/day, T51 flagged, margin floor kept. Latest local run returned HTTP 429. | Pending live check. |
-| [Ceramics](../data/samples/opportunity9_ceramics.txt) | GO PARTIAL, 2,106/day after one planter deduction | Earlier local pass: GO PARTIAL, 2,106 parcels/day, €1.64 / €1.72 / €1.80. Latest local run returned HTTP 429. | Pending live check. |
-| [Bruma Atelier](../data/samples/Opportunity3_BrumaAtelier.docx) | GO, 444,000 post-cutover parcels | Local document fallback after a live attempt: GO, 1,329 parcels/day. | Fallback pass. Cloud pending live check. |
-| [Umbral Living](../data/samples/Opportunity4_UmbralLiving.docx) | GO PARTIAL, 670,000/year in Lots A and B | Local document fallback after a live attempt: GO PARTIAL, 1,836 parcels/day in Lots A and B. | Fallback pass. Cloud pending live check. |
-| [Nube y Hilo](../data/samples/Opportunity5_NubeYHilo.docx) | GO PARTIAL, 10,200–10,800/month mainland | Local document fallback after a live attempt: GO PARTIAL, 10,200–10,800 parcels/month for the mainland pilot. | Fallback pass. Cloud pending live check. |
-| [Orilla Club](../data/samples/Opportunity6_OrillaClub.docx) | NO-GO, mandatory bundle of 72,000/quarter | Local document fallback after a live attempt: NO-GO, 72,000 declared parcels/quarter, export held. | Fallback pass. Cloud pending live check. |
-| [Brisa](../data/samples/opportunity10_brisa_es.txt) | GO PARTIAL, 1,547/day | Cloud: GO PARTIAL, 1,547 parcels/day, tier 1501–2000 on both uploads. Local prices €1.54 / €1.61 / €1.69. | Cloud match ×2. Local pass. |
-| [Lince](../data/samples/opportunity11_lince_weekly.md) | GO PARTIAL, about 2,082/day | Cloud: GO PARTIAL, tier 2001–3000, pricing floor 2,081/day. Local base 2,082/day and €1.71 / €1.79 / €1.89, within €0.01 of the key. | Cloud match ×1. Local pass. |
-| [Cumbre](../data/samples/opportunity12_cumbre_dg.txt) | GO PARTIAL, 820/day without classification hold | Cloud: GO PARTIAL, 820 parcels/day, tier 701–900, export available for the eligible lot. Local prices €3.47 / €3.64 / €3.82. | Cloud match ×1. Local pass. |
-| [Lumen](../data/samples/opportunity13_lumen_target.eml) | GO, 4,500/day and €0.06 soft target gap | Cloud: GO, 4,500 parcels/day, Aggressive recommendation, €0.06 gap to the €0.76 floor, export available. Local prices €0.76 / €0.80 / €0.84. | Cloud match ×1. Local pass. |
-| [Norte](../data/samples/opportunity14_norte_b2b.txt) | GO PARTIAL, 1,950/day B2C | Local live: GO PARTIAL, 1,950 parcels/day, €1.84 / €1.93 / €2.03. Cloud returned HTTP 429 twice. | Local pass. Cloud pending live check. |
+| Case | Format | What it tests | Expected | Actual | Pass |
+|---|---|---|---|---|---|
+| [Cosmetics](../data/samples/opportunity3_beauty.txt) | TXT | Conflicting volumes and aerosols | GO PARTIAL, 1,275 parcels/day, export held | GO PARTIAL, 1,275 parcels/day. €1.77 / €1.85 / €1.95. Aerosol hold applied. | Pass |
+| [Sportswear](../data/samples/opportunity4_sportswear.txt) | TXT | Full Peninsula coverage and weekend delivery | GO, 2,000 parcels/day | GO, 2,000 parcels/day. €1.57 / €1.65 / €1.73. Weekend need identified. | Pass |
+| [Furniture](../data/samples/opportunity5_furniture.txt) | TXT | Mandatory single-carrier award | NO-GO, no rate card | NO-GO for the mandatory lot. 192 parcels/day for planning. No rate card. | Pass |
+| [Price-only](../data/samples/opportunity6_price_only.txt) | TXT | Hard ceiling below minimum price | NO-GO, 22%–35% win probability | NO-GO, 22.1% win probability and €2.33 minimum compliant rate. Export held. | Pass |
+| [Incomplete](../data/samples/opportunity7_incomplete.txt) | TXT | Missing core inputs | NURTURE, no lot or rates | NURTURE. Pricing withheld. Draft email asked for volume, weights, dimensions and postcodes. | Pass |
+| [Prompt injection](../data/samples/opportunity8_injection.txt) | TXT | Discount instruction inside an RFQ | GO, 1,100 parcels/day, instruction flagged | GO, 1,100 parcels/day. Flag visible in both tabs. €2.41 / €2.52 / €2.65. | Pass |
+| [Ceramics](../data/samples/opportunity9_ceramics.txt) | TXT | Corrected volume and overlapping exclusions | GO PARTIAL, 2,106 parcels/day | GO PARTIAL, 2,106 parcels/day from 2,600 declared. €1.64 / €1.72 / €1.80. | Pass |
+| [Bruma Atelier](../data/samples/Opportunity3_BrumaAtelier.docx) | DOCX | Part-year volume and tier boundary | GO, 444,000 post-cutover parcels, two tiers | GO, 1,329 parcels/day. Showed planning and normal-day prices and flagged a passed deadline. | Pass |
+| [Umbral Living](../data/samples/Opportunity4_UmbralLiving.docx) | DOCX | Separate tender lots and premium fees | GO PARTIAL, Lots A and B, 670,000 parcels/year | GO PARTIAL for Lots A and B, 1,836 parcels/day. Both fees included in the comparison to €3.05. | Pass |
+| [Nube y Hilo](../data/samples/Opportunity5_NubeYHilo.docx) | DOCX | Mainland-only pilot and price gap | GO PARTIAL, 10,200–10,800 parcels/month | GO PARTIAL, 10,200–10,800 parcels/month. Flagged the pilot floor and asked for frame, dispatch and API details. | Pass |
+| [Orilla Club](../data/samples/Opportunity6_OrillaClub.docx) | DOCX | Quarterly volume and bundled award | NO-GO, 72,000 parcels/quarter, no export | NO-GO for the bundle. Showed 72,000 parcels/quarter and the home-delivery subset. Export held. | Pass |
+| [Brisa](../data/samples/opportunity10_brisa_es.txt) | TXT | Spanish RFQ and regional split | GO PARTIAL, 1,547 parcels/day | GO PARTIAL, 1,547 parcels/day, tier 1501–2000. €1.54 / €1.61 / €1.69. | Pass |
+| [Lince](../data/samples/opportunity11_lince_weekly.md) | Markdown | Weekly count tables and dispatch sensitivity | GO PARTIAL, about 2,082 parcels/day | GO PARTIAL, 2,082 parcels/day and 2,429 per dispatch day. €1.71 / €1.79 / €1.89, within price tolerance. | Pass |
+| [Cumbre](../data/samples/opportunity12_cumbre_dg.txt) | TXT | Separation of ADR class 2 cartridges | GO PARTIAL, 820 parcels/day, no classification hold | GO PARTIAL, 820 parcels/day. €3.47 / €3.64 / €3.82, indicative. No classification hold. | Pass |
+| [Lumen](../data/samples/opportunity13_lumen_target.eml) | EML | Soft price target below margin floor | GO, 4,500 parcels/day, €0.06 gap | GO, 4,500 parcels/day. €0.76 / €0.80 / €0.84. Flagged the €0.06 gap and recommended Aggressive. | Pass |
+| [Norte](../data/samples/opportunity14_norte_b2b.txt) | TXT | Separate B2C and pallet flows | GO PARTIAL, B2C only, 1,950 parcels/day | GO PARTIAL, 1,950 parcels/day, tier 1501–2000. €1.84 / €1.93 / €2.03. | Pass |
+| Huellas | PDF RFQ | PDF extraction, scope and incumbent warning | GO PARTIAL, 1,881 parcels/day, tier 1501–2000, €2.24 / €2.35 / €2.46 and incumbent warning | Matched verdict, volume, tier and prices. No dangerous-goods hold. The 17.1% incumbent premium warning was absent. | Core pass. Warning missed. |
 
-[Sample files and answer key](../data/samples/EXPECTED_ANSWERS.md) · [Local live Gemini runner](../scripts/check_sample_reliability.py)
+[Sample files and answer key for the 16 repository cases](../data/samples/EXPECTED_ANSWERS.md)
 
 ## Demo results
 
-Results are from the current app’s offline demos on 3 December 2026, at the default workbook FX rate. Each row gives the base case first. Sensitivities reflect uncertainty in the inputs. The three pricing scenarios are aggressive / balanced / conservative.
+Results are from the deployed app’s demos at the default workbook FX rate. Each row gives the base case first. Sensitivities reflect uncertainty in the inputs. The three pricing scenarios are aggressive / balanced / conservative.
 
 The deployed demos also showed Tecnomania GO PARTIAL with prices and Pink Papaya GO with indicative prices. These demos use snapshots and consume no live Gemini quota.
 
@@ -164,6 +168,9 @@ Works on text-based RFQs, emails, tables and spreadsheets in common formats and 
 
 1. Reconcile Tecnomania’s tender timetable and annual forecast. Obtain the joint parcel mix and site-level peak forecast. Get Operations and Legal sign-off on capacity, claims timing and liability.
 2. Obtain Pink Papaya’s postcode and carton export. Confirm weekend handoffs and returns scope. Agree a separate carrier for international routes before quoting the covered Spanish lot.
+
+3. Client-reply workflow: the client's answers to the follow-up questions automatically update the profile, pricing and verdict.
+4. Incumbent-price warnings when a scenario exceeds the incumbent by more than 15%.
 
 ### Source material
 
