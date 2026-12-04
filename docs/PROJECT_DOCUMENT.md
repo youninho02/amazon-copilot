@@ -36,6 +36,8 @@ Prices are in aggressive / balanced / conservative order. See [Demo results](#de
 
 The Streamlit app accepts multiple files for one opportunity. It returns an executive summary, opportunity score, risk assessment, three pricing scenarios when inputs are sufficient, commercial strategy, follow-up actions, a client proposal, win probability with comparables, and a source register.
 
+Amazon’s feedback led to a plain-language manager summary, similar deals we won, a client-safe proposal deck and a one-page internal brief.
+
 | Stage | Implementation | Output |
 |---|---|---|
 | Ingest | Python parsers for DOCX, PPTX, XLSX, CSV, PDF, TXT, Markdown and email | Source chunks with document, section and date where available |
@@ -104,7 +106,7 @@ Full evidence and handling are recorded in the [trap log](../TRAP_LOG.md).
 
 ## Evaluation
 
-Both demos and all 17 test cases were verified on the deployed app. The 4 December 2026 summary uses the final observed result for each case, with one upload and one Analyse click per reported run. All 17 matched their expected verdict. Huellas matched its core pricing and eligibility outputs and missed one warning.
+Both demos and all 18 test cases were verified on the deployed app. The 4 December 2026 summary uses the final observed result for each case, with one upload and one Analyse click per reported run. All 18 matched their expected verdict. Huellas matched its core pricing and eligibility outputs and missed one warning.
 
 | Case | Format | What it tests | Expected | Actual | Pass |
 |---|---|---|---|---|---|
@@ -125,6 +127,7 @@ Both demos and all 17 test cases were verified on the deployed app. The 4 Decemb
 | [Lumen](../data/samples/opportunity13_lumen_target.eml) | EML | Soft price target below margin floor | GO, 4,500 parcels/day, €0.06 gap | GO, 4,500 parcels/day. €0.76 / €0.80 / €0.84. Flagged the €0.06 gap and recommended Aggressive. | Pass |
 | [Norte](../data/samples/opportunity14_norte_b2b.txt) | TXT | Separate B2C and pallet flows | GO PARTIAL, B2C only, 1,950 parcels/day | GO PARTIAL, 1,950 parcels/day, tier 1501–2000. €1.84 / €1.93 / €2.03. | Pass |
 | Huellas | PDF RFQ | PDF extraction, scope and incumbent warning | GO PARTIAL, 1,881 parcels/day, tier 1501–2000, €2.24 / €2.35 / €2.46 and incumbent warning | Matched verdict, volume, tier and prices. No dangerous-goods hold. The 17.1% incumbent premium warning was absent. | Core pass. Warning missed. |
+| Linde Care | DOCX | Mandatory single-carrier tender with a Dangerous Goods Category 2 lot (ADR class 2 gases) | NO-GO | NO-GO. Lot B outside scope. Lots A and C total 138,000 parcels/year for a revised tender. Pricing held. | Pass |
 
 [Sample files and answer key for the 16 repository cases](../data/samples/EXPECTED_ANSWERS.md)
 
@@ -158,6 +161,8 @@ The deployed demos also showed Tecnomania GO PARTIAL with prices and Pink Papaya
 ### Limitations and safeguards
 
 Works on text-based RFQs, emails, tables and spreadsheets in common formats and languages; scanned documents and image-only data are not supported. A free-tier app may take about 30 seconds to wake up; if an upload fails, reload the page once.
+
+Complex multi-lot tenders with overlapping exclusions or partial award shares may return NURTURE with pricing held, asking for linked parcel data rather than estimating.
 
 - **Historical validity.** The 360 deals are fictional, several segments are small, and only the year is available for timing. The cross-validation measures performance on these rows. Use the conditional ranges and comparable records when vetting a live opportunity.
 - **Evidence quality.** Missing weights, postcode splits, peak capacity and timing can change the decision. The app labels assumptions, turns missing facts into questions and preserves conflicting statements. Demo snapshots work offline. Live analysis depends on the configured API and the quality of uploaded evidence.
