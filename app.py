@@ -33,6 +33,7 @@ from copilot.reconcile import (
 )
 from copilot.risk import CATEGORIES, LEVEL_THRESHOLDS, assess_risk
 from copilot.scoring import historical_revenue_reference, opportunity_score
+from copilot.similar_wins import CAUTION, METHOD, similar_wins
 from copilot.sources import build_sources
 from copilot.strategist import build_strategy_input, resolve_strategy
 from copilot.ui import WORKSPACE_STYLE, architecture_diagram
@@ -730,7 +731,22 @@ def _probability_label(values):
     return range_text(values, percent)
 
 
-def _show_win_probability(result) -> None:
+def _show_similar_wins(matches, *, compact=False):
+    st.subheader("Similar deals we won", anchor=False)
+    if len(matches) < 3:
+        st.caption(CAUTION)
+    if matches:
+        st.dataframe([{
+            "Deal": row["id"], "Industry": row["industry"], "Parcels/day": whole(row["vol_serv"]),
+            "Share in our delivery area": percent(row["geo_fit"]), "Main delivery problem": plain(row["pain"]),
+            "Similarity": percent(row["similarity"]), "Why it matches": ", ".join(row["reasons"]),
+        } for row in (matches[:3] if compact else matches)], hide_index=True,
+            column_config={"Similarity": st.column_config.TextColumn(help=METHOD)})
+    if not compact:
+        st.caption(METHOD + " Source: Historical Opportunities.")
+
+
+def _show_win_probability(result, won_deals=(), verdict=None) -> None:
     if result is None:
         st.info("Analyse an opportunity to see the win estimate and historical comparables.")
         return
@@ -739,6 +755,8 @@ def _show_win_probability(result) -> None:
         return
     st.metric("Estimated win probability", percent(result["base_probability"]), help=MOST_LIKELY_HELP)
     st.caption(f"Range · {_probability_label(result['probability'])}")
+    if verdict in ("GO", "GO PARTIAL"):
+        _show_similar_wins(won_deals)
     if clean_lot := result.get("clean_lot"):
         st.metric("Eligible lot what-if", percent(clean_lot["base_probability"]))
         st.caption(f"Range · {_probability_label(clean_lot['probability'])}")
@@ -898,7 +916,7 @@ def _passed_deadline_warning(findings) -> str | None:
     return f"{summary[0].upper()}{summary[1:]} {verb} passed. {follow_up}"
 
 
-def _decision_tab(strategy_input, draft, score, scope, pricing, win, risk, changed_by_bd, flags, used_template):
+def _decision_tab(strategy_input, draft, score, scope, pricing, win, risk, changed_by_bd, flags, used_template, won_deals=()):
     if strategy_input is None:
         _show_suspicious_instructions(flags)
         st.info("Analyse an opportunity to see the decision.")
@@ -915,6 +933,8 @@ def _decision_tab(strategy_input, draft, score, scope, pricing, win, risk, chang
         st.subheader("Summary for managers", anchor=False)
         for sentence in manager_sentences(verdict, draft, scope, pricing, win, risk, deadline=warning):
             st.markdown(sentence)
+    if verdict in ("GO", "GO PARTIAL"):
+        _show_similar_wins(won_deals, compact=True)
     _show_suspicious_instructions(flags)
     with st.container(border=True):
         st.markdown("**Verdict**")
@@ -1419,6 +1439,7 @@ def main() -> None:
     stage(88, "Loading the demo recommendation" if offline_baseline else "Preparing the decision and validating the strategy")
     draft, used_template = _analyse_strategy(strategy_input, offline_baseline, analyse and reconciliation is not None)
     verdict = strategy_input["pricing"]["strategy_constraints"]["required_verdict"] if strategy_input else None
+    won_deals = similar_wins(verdict or (draft.verdict if draft else None), scope, win)
     if analyse and progress is not None and draft is None:
         progress.empty()
         progress = None
@@ -1432,7 +1453,7 @@ def main() -> None:
             if label not in {"Decision", "Sources", "Pipeline", "About / How it works"}:
                 _show_sources_link(label)
             if label == "Decision":
-                _decision_tab(strategy_input, draft, score, scope, pricing, win, risk, bool(overrides), flags, used_template)
+                _decision_tab(strategy_input, draft, score, scope, pricing, win, risk, bool(overrides), flags, used_template, won_deals)
                 _show_sources_link(label)
                 if strategy_input is not None:
                     company_fact = _reported(profile.company, reconciliation)
@@ -1454,7 +1475,7 @@ def main() -> None:
             elif label == "Pricing":
                 _show_opportunity_pricing(pricing, scope, verdict)
             elif label == "Win Probability":
-                _show_win_probability(win)
+                _show_win_probability(win, won_deals, verdict or (draft.verdict if draft else None))
             elif label == "Risk":
                 _show_risk(risk)
             elif label == "Strategy & Follow-ups":

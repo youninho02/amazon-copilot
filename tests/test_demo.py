@@ -37,6 +37,14 @@ def assert_required_outputs(app):
     win = tab("Win Probability")
     assert next(item.value for item in win.metric if item.label == "Estimated win probability") == decision_metrics["Win probability"]
     assert any("Range" in item.value for item in win.caption)
+    assert any(item.value == "Similar deals we won" for item in win.subheader)
+    assert any(item.value == "Similar deals we won" for item in decision.subheader)
+    matching = [table.value for table in win.dataframe if "Similarity" in table.value]
+    shortlist = [table.value for table in decision.dataframe if "Similarity" in table.value]
+    if matching:
+        assert shortlist[0].equals(matching[0].head(3))
+    if not matching or len(matching[0]) < 3:
+        assert any("Few comparable wins" in item.value for item in decision.caption)
     assert next(item.value for item in tab("Risk").metric if item.label == "Risk out of 100") == decision_metrics["Risk score"]
     assert any(len(item.value.get("Deal ID", [])) == 10 for item in win.dataframe)
 
