@@ -609,7 +609,9 @@ def _show_opportunity_pricing(report, scope, verdict=None) -> None:
                 range_text(item["annual_revenue_eur"], euro_total),
                 **({"Revenue sensitivity": _revenue_sensitivity_text(item, scope)} if base else {}),
                 "Annual contribution": range_text(item["annual_contribution_eur"], euro_total),
-                "Total contract value (flat-rate estimate)": range_text(item["contract_value_eur"], euro_total),
+                "Total contract value (flat-rate estimate)": range_text(
+                    item["contract_value_eur"], euro_total, missing="Contract term unconfirmed",
+                ),
                 "Negotiation use": item["rationale"],
             } for name, item in display["scenarios"].items()
         ])

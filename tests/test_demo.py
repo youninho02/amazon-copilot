@@ -115,7 +115,9 @@ def test_demo_buttons_complete_without_raw_packs_or_gemini(monkeypatch):
     scenarios = next(item.value for item in pricing.dataframe if "Target margin" in item.value)
     assert list(scenarios["Target margin"]) == ["13.0%", "17.0%", "21.0%"]
     assert list(scenarios["Price per parcel"]) == ["€1.33", "€1.39", "€1.47"]
-    assert scenarios.set_index("Scenario").loc["Balanced", "Revenue sensitivity"] == "€1,439,932–€1,469,443"
+    balanced = scenarios.set_index("Scenario").loc["Balanced"]
+    assert balanced["Revenue sensitivity"] == "€1,439,932–€1,469,443"
+    assert balanced["Total contract value (flat-rate estimate)"] == "Contract term unconfirmed"
     assert any("Canary share is unknown" in item.value for item in pricing.text)
     assert not pricing.get("download_button")
 
