@@ -3,6 +3,7 @@ __pycache__/
 .pytest_cache/
 /.streamlit/secrets.toml
 /data/raw/
+/data/reference/Amazon_Shipping_AI_Copilot.pptx
 /data/cache/*
 !/data/cache/demo-tecnomania.json
 !/data/cache/demo-pink-papaya.json
